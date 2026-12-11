@@ -2,14 +2,6 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-/**
- * Shared types and Zod schemas for email data.
- *
- * Types (from email-types.ts): used by the agent, MCP server, and route
- * handlers to avoid `as any` casting.
- *
- * Zod schemas: used across route handlers to eliminate duplication.
- */
 import { z } from "zod";
 
 // ── TypeScript Interfaces ──────────────────────────────────────────

@@ -3,17 +3,10 @@
   <p><em>A self-hosted email client running entirely on Cloudflare Workers.</em></p>
 </div>
 
-Agentless Inbox is a fork of Cloudflare's [Agentic Inbox](https://github.com/cloudflare/agentic-inbox), without the agentic part.
-
-The goal is to keep the email client and its Cloudflare-native architecture while removing AI agents, automated drafts, MCP server and their associated dependencies.
-
-> [!NOTE]
-> This fork is under initial development. AI-related components inherited from upstream have not yet been removed. The original setup instructions and requirements still apply to the current code.
-
 ## Features
 
 - Send and receive emails through your own Cloudflare account
-- Rich text composition, replies, forwarding, and conversation threading
+- Rich text composition, manual drafts, replies, forwarding, and conversation threading
 - Folder organization, search, and attachments
 - Multiple mailboxes, each backed by its own Durable Object with SQLite storage
 - Cloudflare R2 for attachment storage
@@ -27,12 +20,16 @@ The goal is to keep the email client and its Cloudflare-native architecture whil
 
 ## Getting started
 
+With Node.js 20 or newer:
+
 ```bash
-npm install
+npm ci
 npm run dev
 ```
 
-For the current deployment and configuration instructions, refer to the [upstream documentation](https://github.com/cloudflare/agentic-inbox#how-to-setup). Deployment instructions specific to Agentless Inbox will be updated as the initial development progresses.
+The development server uses local SQLite and R2 storage and skips Cloudflare Access validation. The `EMAIL` binding in `wrangler.jsonc` is configured for remote sending. To work without a Cloudflare account or simulate sending locally, set `send_email[0].remote` to `false` before starting the server. [Cloudflare local email sending docs](https://developers.cloudflare.com/email-service/observability/local-development/sending/)
+
+Run `npm run typecheck` and `npm run build` to validate the project locally.
 
 ## Prerequisites
 
@@ -41,27 +38,20 @@ For the current deployment and configuration instructions, refer to the [upstrea
 - [Cloudflare Email Service](https://developers.cloudflare.com/email-service/) for sending email
 - [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/) for deployed environments
 
-The current upstream code also requires Workers AI until the AI-related components are removed.
+## Deployment setup
 
-## How to setup
-
-**Important**: Clicking the 'Deploy to Cloudflare' button is only one part of the setup. You must follow the **After deploying** steps as well. For a full step-by-step guide with screenshots, refer to this comment: 
-https://github.com/cloudflare/agentic-inbox/issues/4#issuecomment-4269118513
-
-### To set up
-
-1. Deploy to Cloudflare. The deploy flow will automatically provision R2 and Durable Objects You'll be prompted for **DOMAINS**, which is the domain (yourdomain.com) you want to receive emails for (email@yourdomain.com).
+1. Deploy to Cloudflare and set `DOMAINS` to the domains you want to receive mail for, separated by commas. To restrict mailbox creation and inbound recipients to specific addresses, set `EMAIL_ADDRESSES` in `wrangler.jsonc`.
 
      [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/masondoceu/agentless-inbox)
 
-2. **Configure Cloudflare Access** -- Enable [one-click Cloudflare Access](https://developers.cloudflare.com/changelog/post/2025-10-03-one-click-access-for-workers/) on your Worker under Settings > Domains & Routes. The modal will show your `POLICY_AUD` and `TEAM_DOMAIN` values. `TEAM_DOMAIN` can be either your Access team URL or the full `.../cdn-cgi/access/certs` URL. **You must set these as secrets for your Worker.**
-3. **Set up Email Routing** -- In the Cloudflare dashboard, go to your domain > Email Routing and create a catch-all rule that forwards to this Worker
-4. **Enable Email Service** -- The worker needs the `send_email` binding to send outbound emails. See [Email Service docs](https://developers.cloudflare.com/email-routing/email-workers/send-email-workers/)
-5. **Create a mailbox** -- Visit your deployed app and create a mailbox for any address on your domain (e.g. `hello@example.com`)
+2. Configure Cloudflare Access for the Worker URL. Set `POLICY_AUD` to the Access application audience and `TEAM_DOMAIN` to the Access team URL or the full `.../cdn-cgi/access/certs` URL. The deployed app requires both variables. [Cloudflare Access for Workers](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)
+3. In Email Routing, create a catch-all rule that sends incoming mail to this Worker.
+4. Enable Email Service sending for your domain so the Worker's `EMAIL` binding can send mail. [Cloudflare Email Service setup](https://developers.cloudflare.com/email-service/get-started/send-emails/)
+5. Open the app and create a mailbox for an address on your domain, such as `hello@example.com`.
 
 ## Security
 
-The inherited authorization model allows any user who passes the shared Cloudflare Access policy to access all mailboxes, including through the inherited MCP endpoint. Mailbox storage isolation does not provide per-mailbox authorization. Only grant access to trusted users until mailbox-level permissions are implemented.
+Anyone admitted by the shared Cloudflare Access policy can access every mailbox. Grant access only to users you trust with all mailbox data.
 
 ## Credits
 
