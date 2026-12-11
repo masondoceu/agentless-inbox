@@ -4,11 +4,12 @@
 
 import { Button, Input, Tooltip } from "@cloudflare/kumo";
 import { GearSixIcon, ListIcon, MagnifyingGlassIcon, XIcon } from "@phosphor-icons/react";
-import { type KeyboardEvent, useEffect, useState } from "react";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { useUIStore } from "~/hooks/useUIStore";
+import { useMailShortcuts } from "~/hooks/useMailShortcuts";
 
-export default function Header() {
+export default function Header({ aggregate = false }: { aggregate?: boolean } = {}) {
 	const [searchQuery, setSearchQuery] = useState("");
 	const [isSearchExpanded, setIsSearchExpanded] = useState(false);
 	const { mailboxId } = useParams<{ mailboxId: string }>();
@@ -16,25 +17,32 @@ export default function Header() {
 	const location = useLocation();
 	const [searchParams] = useSearchParams();
 	const { toggleSidebar } = useUIStore();
+	const searchRef = useRef<HTMLInputElement>(null);
+	const canSearch = Boolean(mailboxId || aggregate);
+	useMailShortcuts({ "/": canSearch ? () => {
+		setIsSearchExpanded(true);
+		requestAnimationFrame(() => searchRef.current?.focus());
+	} : undefined });
 
 	// Sync search input with URL query param so it stays populated
 	const urlQuery = searchParams.get("q") || "";
 	useEffect(() => {
-		if (location.pathname.includes("/search") && urlQuery) {
+		if (aggregate || location.pathname.includes("/search")) {
 			setSearchQuery(urlQuery);
 		}
-	}, [urlQuery, location.pathname]);
+	}, [urlQuery, location.pathname, aggregate]);
 
 	const performSearch = () => {
-		if (mailboxId && searchQuery.trim()) {
+		if ((mailboxId || aggregate) && searchQuery.trim()) {
 			const q = searchQuery.trim();
-			navigate(`/mailbox/${mailboxId}/search?q=${encodeURIComponent(q)}`);
+			navigate(`${aggregate ? "/inboxes" : `/mailbox/${mailboxId}/search`}?q=${encodeURIComponent(q)}`);
 			setIsSearchExpanded(false);
 		}
 	};
 
 	const clearSearch = () => {
 		setSearchQuery("");
+		if (aggregate) navigate("/inboxes");
 		if (location.pathname.includes("/search") && mailboxId) {
 			navigate(`/mailbox/${mailboxId}/emails/inbox`);
 		}
@@ -53,7 +61,7 @@ export default function Header() {
 		}
 	};
 
-	const isSettingsActive = location.pathname.includes("/settings");
+	const isSettingsActive = location.pathname.includes("/settings") || location.pathname === "/preferences";
 
 	return (
 		<header className="flex items-center gap-2 px-3 py-2.5 bg-kumo-base border-b border-kumo-line sticky top-0 z-10 md:px-5 md:gap-4">
@@ -69,13 +77,14 @@ export default function Header() {
 			/>
 
 			{/* Search - full on desktop, collapsible on mobile */}
-			<div
+			{canSearch && <div
 				className={`flex-1 max-w-lg transition-all flex items-center gap-1 ${
 					isSearchExpanded ? "flex" : "hidden md:flex"
 				}`}
 			>
 				<div className="flex-1 relative flex items-center">
 					<Input
+						ref={searchRef}
 						className="w-full"
 						aria-label="Search emails"
 						placeholder="Search emails... (try from:name, is:unread, has:attachment)"
@@ -103,10 +112,10 @@ export default function Header() {
 						aria-label="Search"
 					/>
 				</Tooltip>
-			</div>
+			</div>}
 
 			{/* Search toggle button - mobile only, hidden when search is expanded */}
-			{!isSearchExpanded && (
+			{canSearch && !isSearchExpanded && (
 				<Button
 					variant="ghost"
 					shape="square"
@@ -118,7 +127,7 @@ export default function Header() {
 				/>
 			)}
 
-			<div className="flex items-center gap-1 ml-auto shrink-0">
+			{(mailboxId || aggregate) && <div className="flex items-center gap-1 ml-auto shrink-0">
 				<Tooltip content="Settings" side="bottom" asChild>
 					<Button
 						variant={isSettingsActive ? "secondary" : "ghost"}
@@ -126,7 +135,7 @@ export default function Header() {
 						icon={<GearSixIcon size={20} />}
 						onClick={() =>
 							navigate(
-								isSettingsActive
+								!mailboxId ? "/preferences" : isSettingsActive
 									? `/mailbox/${mailboxId}/emails/inbox`
 									: `/mailbox/${mailboxId}/settings`,
 							)
@@ -134,7 +143,7 @@ export default function Header() {
 						aria-label="Settings"
 					/>
 				</Tooltip>
-			</div>
+			</div>}
 		</header>
 	);
 }

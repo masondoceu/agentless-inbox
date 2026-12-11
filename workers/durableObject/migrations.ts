@@ -168,4 +168,78 @@ export const mailboxMigrations: Migration[] = [
             CREATE INDEX IF NOT EXISTS idx_emails_folder_date ON emails(folder_id, date DESC);
         `,
 	},
+	{
+		name: "9_mail_storage_and_delivery",
+		sql: txn(`
+            ALTER TABLE emails ADD COLUMN has_original INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE emails ADD COLUMN external_body INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE emails ADD COLUMN ingest_key TEXT;
+            ALTER TABLE emails ADD COLUMN draft_revision INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE emails ADD COLUMN draft_write_id TEXT;
+            ALTER TABLE emails ADD COLUMN compose_mode TEXT;
+            CREATE UNIQUE INDEX idx_emails_ingest_key ON emails(ingest_key) WHERE ingest_key IS NOT NULL;
+            CREATE INDEX idx_emails_message_id ON emails(message_id);
+            CREATE INDEX idx_emails_starred_date ON emails(date DESC) WHERE starred = 1;
+            CREATE TABLE send_attempts (
+                id TEXT PRIMARY KEY,
+                draft_id TEXT UNIQUE,
+                started_at INTEGER NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                sent_id TEXT
+            );
+            CREATE TABLE object_cleanup (key TEXT PRIMARY KEY, due INTEGER NOT NULL);
+            CREATE TABLE mailbox_lifecycle (closed INTEGER PRIMARY KEY CHECK (closed = 1));
+        `),
+	},
+	{
+		name: "10_contacts",
+		sql: txn(`
+            CREATE TABLE contacts (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, organization TEXT NOT NULL,
+                phone TEXT NOT NULL, notes TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                search_name TEXT NOT NULL, search_organization TEXT NOT NULL
+            );
+            CREATE TABLE contact_addresses (
+                address TEXT PRIMARY KEY COLLATE NOCASE, contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL
+            );
+            CREATE INDEX idx_contact_addresses_contact ON contact_addresses(contact_id, position);
+            CREATE INDEX idx_contacts_name ON contacts(search_name, id);
+            CREATE INDEX idx_send_attempts_confirmed ON send_attempts(started_at DESC, id DESC) WHERE sent_id IS NOT NULL;
+        `),
+	},
+	{
+		name: "11_mail_activity",
+		sql: txn(`
+            CREATE TABLE mailbox_activity (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                revision INTEGER NOT NULL DEFAULT 0,
+                received INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO mailbox_activity (id) VALUES (1);
+            CREATE TABLE mail_arrivals (
+                seq INTEGER PRIMARY KEY,
+                email_id TEXT NOT NULL REFERENCES emails(id) ON DELETE CASCADE
+            );
+            CREATE INDEX idx_mail_arrivals_email ON mail_arrivals(email_id);
+            CREATE INDEX idx_inbox_unread ON emails(id) WHERE folder_id = 'inbox' AND read = 0;
+            CREATE TRIGGER mailbox_email_insert AFTER INSERT ON emails BEGIN
+                UPDATE mailbox_activity
+                SET revision = revision + 1, received = received + (NEW.ingest_key IS NOT NULL)
+                WHERE id = 1;
+                INSERT INTO mail_arrivals (seq, email_id)
+                SELECT received, NEW.id FROM mailbox_activity WHERE id = 1 AND NEW.ingest_key IS NOT NULL;
+                DELETE FROM mail_arrivals WHERE NEW.ingest_key IS NOT NULL
+                    AND seq <= (SELECT received - 512 FROM mailbox_activity WHERE id = 1);
+            END;
+            ${["UPDATE", "DELETE"].map((action) => `
+            CREATE TRIGGER mailbox_email_${action.toLowerCase()} AFTER ${action} ON emails BEGIN
+                UPDATE mailbox_activity SET revision = revision + 1 WHERE id = 1;
+            END;`).join("\n")}
+            ${["INSERT", "UPDATE", "DELETE"].map((action) => `
+            CREATE TRIGGER mailbox_folder_${action.toLowerCase()} AFTER ${action} ON folders BEGIN
+                UPDATE mailbox_activity SET revision = revision + 1 WHERE id = 1;
+            END;`).join("\n")}
+        `),
+	},
 ];

@@ -2,10 +2,10 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-import { Button, Tooltip } from "@cloudflare/kumo";
-import { useEffect, useRef, useState } from "react";
+import { Button, DropdownMenu, Tooltip } from "@cloudflare/kumo";
 import {
 	ArrowBendUpLeftIcon,
+	AddressBookIcon,
 	ArrowBendUpRightIcon,
 	ArrowLeftIcon,
 	ChatCircleIcon,
@@ -38,6 +38,7 @@ interface EmailPanelToolbarProps {
 	onToggleRead: () => void;
 	onMove: (folderId: string) => void;
 	onViewSource: () => void;
+	onAddContact?: () => void;
 	onDelete: () => void;
 }
 
@@ -57,10 +58,13 @@ export default function EmailPanelToolbar({
 	onToggleRead,
 	onMove,
 	onViewSource,
+	onAddContact,
 	onDelete,
 }: EmailPanelToolbarProps) {
 	return (
-		<div className="flex items-center gap-1 px-3 py-2 border-b border-kumo-line shrink-0 md:px-4">
+		<div className="flex flex-wrap items-center gap-1 px-3 py-2 border-b border-kumo-line shrink-0 md:px-4">
+			{onAddContact && <Button variant="ghost" shape="square" size="sm" icon={<AddressBookIcon size={18} />}
+				aria-label="Add contact" onClick={onAddContact} />}
 			<Button
 				variant="ghost"
 				shape="square"
@@ -196,46 +200,15 @@ export default function EmailPanelToolbar({
 }
 
 function MoveToFolderMenu({ folders, onMove }: { folders: Folder[]; onMove: (id: string) => void }) {
-	const [open, setOpen] = useState(false);
-	const ref = useRef<HTMLDivElement>(null);
-
-	useEffect(() => {
-		if (!open) return;
-		const handler = (e: MouseEvent) => {
-			if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-		};
-		document.addEventListener("mousedown", handler);
-		return () => document.removeEventListener("mousedown", handler);
-	}, [open]);
-
 	return (
-		<div ref={ref} className="relative">
-			<Tooltip content="Move to folder" side="bottom" asChild>
-				<Button
-					variant="ghost"
-					shape="square"
-					size="sm"
-					icon={<FolderSimpleIcon size={18} />}
-					onClick={() => setOpen((o) => !o)}
-					aria-label="Move to folder"
-				/>
-			</Tooltip>
-			{open && (
-				<div className="absolute top-full left-0 z-50 mt-1 min-w-[160px] rounded-lg border border-kumo-line bg-kumo-elevated shadow-lg py-1">
-					<div className="px-3 py-1.5 text-xs font-medium text-kumo-subtle">Move to</div>
-					<div className="h-px bg-kumo-line my-1" />
-					{folders.map((f) => (
-						<button
-							key={f.id}
-							type="button"
-							className="w-full text-left px-3 py-1.5 text-sm text-kumo-default hover:bg-kumo-overlay transition-colors"
-							onClick={() => { onMove(f.id); setOpen(false); }}
-						>
-							{f.name}
-						</button>
-					))}
-				</div>
-			)}
-		</div>
+		<DropdownMenu>
+			<DropdownMenu.Trigger render={<Button variant="ghost" shape="square" size="sm"
+				icon={<FolderSimpleIcon size={18} />} aria-label="Move to folder" />} />
+			<DropdownMenu.Content align="start">
+				{folders.map((folder) => (
+					<DropdownMenu.Item key={folder.id} onClick={() => onMove(folder.id)}>{folder.name}</DropdownMenu.Item>
+				))}
+			</DropdownMenu.Content>
+		</DropdownMenu>
 	);
 }

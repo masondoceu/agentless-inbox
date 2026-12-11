@@ -11,13 +11,13 @@
  */
 
 export interface SendEmailParams {
-	to: string | string[];
+	to: import("../shared/recipients").Recipient | import("../shared/recipients").Recipient[];
 	from: string | { email: string; name: string };
 	subject: string;
 	html?: string;
 	text?: string;
-	cc?: string | string[];
-	bcc?: string | string[];
+	cc?: import("../shared/recipients").Recipient | import("../shared/recipients").Recipient[];
+	bcc?: import("../shared/recipients").Recipient | import("../shared/recipients").Recipient[];
 	replyTo?: string | { email: string; name: string };
 	attachments?: {
 		content: string; // base64 encoded
@@ -68,5 +68,6 @@ export async function sendEmail(
 	}
 
 	const result = await binding.send(message as any);
+	if (!result?.messageId) throw new Error("The email binding returned no receipt");
 	return { messageId: result.messageId };
 }

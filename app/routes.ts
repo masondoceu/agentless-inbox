@@ -10,11 +10,14 @@ import {
 
 export default [
 	index("routes/home.tsx"),
+	route("inboxes", "routes/inboxes.tsx"),
+	route("preferences", "routes/preferences.tsx"),
 	route("mailbox/:mailboxId", "routes/mailbox.tsx", [
 		index("routes/mailbox-index.tsx"),
 		route("emails/:folder", "routes/email-list.tsx"),
 		route("settings", "routes/settings.tsx"),
 		route("search", "routes/search-results.tsx"),
+		route("contacts", "routes/contacts.tsx"),
 	]),
 	route("*", "routes/not-found.tsx"),
 ] satisfies RouteConfig;

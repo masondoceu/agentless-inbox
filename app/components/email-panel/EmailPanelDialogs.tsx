@@ -3,6 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 import { Button, Dialog } from "@cloudflare/kumo";
+import { useParams } from "react-router";
 import { downloadFile } from "~/lib/utils";
 import type { Email } from "~/types";
 
@@ -16,6 +17,7 @@ interface EmailPanelDialogsProps {
 	previewImage: PreviewImage | null;
 	onCloseSource: () => void;
 	onClosePreview: () => void;
+	mailboxId?: string;
 }
 
 function getSourceHeaders(msg: Email): { key: string; value: string }[] {
@@ -60,7 +62,10 @@ export default function EmailPanelDialogs({
 	previewImage,
 	onCloseSource,
 	onClosePreview,
+	mailboxId: sourceMailboxId,
 }: EmailPanelDialogsProps) {
+	const { mailboxId: routeMailboxId } = useParams<{ mailboxId: string }>();
+	const mailboxId = sourceMailboxId || routeMailboxId;
 	const sourceHeaders = sourceViewEmail ? getSourceHeaders(sourceViewEmail) : [];
 
 	return (
@@ -71,16 +76,18 @@ export default function EmailPanelDialogs({
 					if (!open) onCloseSource();
 				}}
 			>
-				<Dialog size="lg">
+				<Dialog size="lg" className="min-w-0 max-h-[85vh] overflow-y-auto p-4 sm:min-w-[32rem] sm:p-6">
 					<Dialog.Title>
-						Email Source Headers
+						{sourceViewEmail?.has_original ? "Original headers" : "Message headers"}
 						{sourceViewEmail && (
 							<span className="text-sm font-normal text-kumo-subtle ml-2">
 								{sourceViewEmail.subject}
 							</span>
 						)}
 					</Dialog.Title>
-					{sourceViewEmail && (
+					{sourceViewEmail?.has_original && sourceViewEmail.raw_headers ? (
+						<pre className="mt-4 max-h-[60vh] overflow-auto whitespace-pre-wrap break-all text-sm">{sourceViewEmail.raw_headers}</pre>
+					) : sourceViewEmail && (
 						<div className="mt-4 max-h-[60vh] overflow-y-auto">
 							<table className="w-full text-sm border-collapse">
 								<tbody>
@@ -107,6 +114,12 @@ export default function EmailPanelDialogs({
 						</div>
 					)}
 					<div className="flex justify-end mt-4">
+						{sourceViewEmail?.has_original && mailboxId && (
+							<a className="mr-auto self-center text-sm text-kumo-link" download
+								href={`/api/v1/mailboxes/${encodeURIComponent(mailboxId)}/emails/${encodeURIComponent(sourceViewEmail.id)}/original.eml`}>
+								Download .eml
+							</a>
+						)}
 						<Dialog.Close>
 							<Button variant="secondary" size="sm">
 								Close
@@ -122,7 +135,7 @@ export default function EmailPanelDialogs({
 					if (!open) onClosePreview();
 				}}
 			>
-				<Dialog size="lg">
+				<Dialog size="lg" className="min-w-0 max-h-[85vh] overflow-y-auto p-4 sm:min-w-[32rem] sm:p-6">
 					<Dialog.Title>{previewImage?.filename}</Dialog.Title>
 					{previewImage && (
 						<div className="mt-4 flex flex-col items-center justify-center bg-kumo-tint/30 rounded-lg p-4 min-h-[200px]">

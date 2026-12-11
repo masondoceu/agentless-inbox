@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import api from "~/services/api";
 import type { Folder } from "~/types";
 import { queryKeys } from "./keys";
+import { refreshMailActivity } from "./activity";
 
 export function useFolders(mailboxId: string | undefined) {
 	return useQuery<Folder[]>({
@@ -55,6 +56,7 @@ export function useDeleteFolder() {
 		}: { mailboxId: string; id: string }) =>
 			api.deleteFolder(mailboxId, id),
 		onSuccess: (_data, { mailboxId }) => {
+			refreshMailActivity(qc);
 			qc.invalidateQueries({ queryKey: queryKeys.folders.list(mailboxId) });
 		},
 	});

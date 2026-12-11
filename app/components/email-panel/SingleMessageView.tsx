@@ -4,7 +4,7 @@
 
 import EmailAttachmentList from "~/components/EmailAttachmentList";
 import EmailIframe from "~/components/EmailIframe";
-import { formatDetailDate, rewriteInlineImages } from "~/lib/utils";
+import { formatDetailDate, rewriteInlineImages, inlineImageUrls } from "~/lib/utils";
 import type { Email } from "~/types";
 
 interface SingleMessageViewProps {
@@ -19,7 +19,7 @@ export default function SingleMessageView({
 	onPreviewImage,
 }: SingleMessageViewProps) {
 	return (
-		<div className="flex flex-col h-full">
+		<div className="flex flex-col">
 			<div className="px-4 py-4 border-b border-kumo-line md:px-6">
 				<div className="flex items-center justify-between gap-3">
 					<div className="flex items-center gap-2.5 min-w-0">
@@ -39,8 +39,9 @@ export default function SingleMessageView({
 				</div>
 			</div>
 
-			<div className="flex-1 min-h-0">
+			<div className="min-w-0">
 				<EmailIframe
+					key={email.id} inlineImageUrls={inlineImageUrls(mailboxId || "", email.id, email.attachments)}
 					body={rewriteInlineImages(
 						email.body || "",
 						mailboxId || "",

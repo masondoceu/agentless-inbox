@@ -6,6 +6,18 @@ body {
   margin: 0;
 }
 
+[data-density="comfortable"] :is([data-mail-row]:not(button), [data-mail-list-item]) {
+  padding-block: 1rem;
+}
+
+[data-density="compact"] :is([data-mail-row]:not(button), [data-mail-list-item]) {
+  min-height: 44px;
+  padding-block: 0.25rem;
+}
+
+[data-snippets="false"] [data-mail-snippet] {
+  display: none;
+}
 /* TipTap list styles */
 .ProseMirror ul {
   list-style-type: disc;
@@ -24,4 +36,9 @@ body {
 .ProseMirror li {
   margin-top: 0.25em;
   margin-bottom: 0.25em;
+}
+.tiptap [data-mail-signature] {
+  border-top: 1px solid var(--color-kumo-line);
+  margin-top: 1rem;
+  padding-top: 0.75rem;
 }

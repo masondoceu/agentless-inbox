@@ -3,196 +3,194 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 import type { Context } from "hono";
+import { MAX_COMPOSE_BYTES, MAX_RECIPIENTS } from "../../shared/mail-limits";
+import { formatAddress, recipientArray, recipientEmail, type Recipient } from "../../shared/recipients";
 import { sendEmail } from "../email-sender";
-import { storeAttachments } from "../lib/attachments";
-import type { EmailFull } from "../lib/schemas";
-import {
-	validateSender,
-	SenderValidationError,
-	generateMessageId,
-	buildReferencesChain,
-	buildThreadingHeaders,
-	resolveOriginalEmail,
-} from "../lib/email-helpers";
+import { attachmentKey, cleanStagedObjects, storeAttachments, type UploadAttachment } from "../lib/attachments";
+import { buildReferencesChain, buildThreadingHeaders, generateMessageId, resolveOriginalEmail, SenderValidationError, validateSender } from "../lib/email-helpers";
 import { SendEmailRequestSchema } from "../lib/schemas";
-import { Folders } from "../../shared/folders";
+import type { EmailFull } from "../lib/schemas";
 import type { MailboxContext } from "../lib/mailbox";
 
 type AppContext = Context<MailboxContext>;
-type RateLimitStub = { checkSendRateLimit: () => Promise<string | null> };
+const rejections = new Map([
+	["E_DAILY_LIMIT_EXCEEDED", "The provider's daily sending quota was reached."],
+	["E_RECIPIENT_PLAN_RESTRICTED", "The provider requires a verified destination address."],
+	["E_RECIPIENT_SUPPRESSED", "The provider suppressed a recipient."],
+	["E_SENDER_NOT_VERIFIED", "The sender is not verified with the provider."],
+	["E_SENDER_DOMAIN_NOT_AVAILABLE", "The sender domain is unavailable for sending."],
+	["E_SENDER_DOMAIN_NOT_CONFIGURED", "Email sending is not configured for this domain."],
+	["E_EMAIL_SENDING_NOT_READY", "The provider has not finished setting up email sending."],
+	["E_RECIPIENT_NOT_ALLOWED", "The provider does not allow this recipient."],
+	["E_ACCOUNT_SUSPENDED", "Email sending is suspended for this account."],
+	["E_RATE_LIMIT_EXCEEDED", "The provider's sending rate limit was reached."],
+	["E_CONTENT_TOO_LARGE", "The provider rejected the message size."],
+	["E_TOO_MANY_ATTACHMENTS", "The provider rejected the number of attachments."],
+	["E_TOO_MANY_RECIPIENTS", "The provider rejected the number of recipients."],
+	["E_VALIDATION_ERROR", "The provider rejected the message format."],
+	["E_FIELD_MISSING", "The provider requires a missing message field."],
+	["E_HEADER_NOT_ALLOWED", "The provider rejected a message header."],
+	["E_HEADER_VALUE_INVALID", "The provider rejected a message header."],
+	["E_HEADER_VALUE_TOO_LONG", "The provider rejected the length of a message header."],
+]);
 
-export async function handleReplyEmail(c: AppContext) {
-	const mailboxId = c.req.param("mailboxId") ?? "";
-	const id = c.req.param("id") ?? "";
-	const body = SendEmailRequestSchema.parse(await c.req.json());
-	const { to, cc, bcc, from, subject, html, text, attachments } = body;
+function addressCount(field?: Recipient | Recipient[]) {
+	return Array.isArray(field) ? field.length : Number(Boolean(field));
+}
 
+function addresses(field?: Recipient | Recipient[], names = false) {
+	return recipientArray(field).map((item) => !names || typeof item === "string" ? recipientEmail(item) : formatAddress(item)).join(", ");
+}
+
+function asBase64(content: ArrayBuffer) {
+	const bytes = new Uint8Array(content);
+	let binary = "";
+	for (let index = 0; index < bytes.length; index += 8192) binary += String.fromCharCode(...bytes.subarray(index, index + 8192));
+	return btoa(binary);
+}
+
+function uncertain(c: AppContext) {
+	return c.json({
+		status: "uncertain",
+		error: "Sending could not be confirmed. Check Sent or the provider before sending again.",
+	}, 502);
+}
+
+async function submit(c: AppContext, mode: "new" | "reply" | "forward") {
+	const data = SendEmailRequestSchema.parse(await c.req.json());
+	const { to, cc, bcc, from, subject, html, text, draft_id, draft_revision } = data;
+	const mailboxId = c.req.param("mailboxId")!;
 	const stub = c.var.mailboxStub;
-	const rawOriginal = (await stub.getEmail(id)) as EmailFull | null;
 
-	if (!rawOriginal) {
-		return c.json({ error: "Original email not found" }, 404);
-	}
-
-	const originalEmail = await resolveOriginalEmail(stub, rawOriginal);
-	const { originalMsgId, references, threadId: thread_id } = buildReferencesChain(originalEmail);
-
-	let toStr: string, fromEmail: string, fromDomain: string;
+	let sender;
 	try {
-		({ toStr, fromEmail, fromDomain } = validateSender(to, from, mailboxId));
-	} catch (e) {
-		if (e instanceof SenderValidationError) return c.json({ error: e.message }, 400);
-		throw e;
+		sender = validateSender(to, from, mailboxId);
+	} catch (error) {
+		if (error instanceof SenderValidationError) return c.json({ error: error.message }, 400);
+		throw error;
+	}
+	if (addressCount(to) + addressCount(cc) + addressCount(bcc) > MAX_RECIPIENTS) {
+		return c.json({ error: "A message can have up to 50 recipients." }, 400);
+	}
+	const seen = new Set<string>();
+	const unique = (field?: Recipient | Recipient[]) => recipientArray(field).filter((item) => {
+		const email = recipientEmail(item).toLowerCase();
+		if (seen.has(email)) return false;
+		seen.add(email);
+		return true;
+	});
+	const recipients = unique(to);
+	const copies = unique(cc);
+	const blindCopies = unique(bcc);
+
+	const { messageId, outgoingMessageId } = generateMessageId(sender.fromDomain);
+	const requestId = data.request_id || draft_id || crypto.randomUUID();
+	let originalMsgId = mode === "new" ? data.in_reply_to : undefined;
+	let references = mode === "new" ? data.references || [] : [];
+	let threadId = mode === "new" ? data.thread_id || originalMsgId || messageId : messageId;
+	if (mode !== "new") {
+		const original = await stub.getEmail(c.req.param("id")!);
+		if (!original) return c.json({ error: "Original email not found." }, 404);
+		if (mode === "reply") {
+			({ originalMsgId, references, threadId } = buildReferencesChain(await resolveOriginalEmail(stub, original as EmailFull)));
+		}
+	}
+	references = references.filter((id) => /^[^<>\s]+$/.test(id));
+	while (new TextEncoder().encode(references.join(" ")).length + 2 * references.length > 2048) references.shift();
+
+	const reservation = await stub.reserveSend(requestId, draft_id ?? null, draft_revision);
+	if (reservation.status === "sent") return c.json({ id: reservation.id, status: "sent" }, 202);
+	if (reservation.status === "uncertain") return uncertain(c);
+	if (reservation.status === "limited") return c.json({ error: reservation.error }, 429);
+	if (reservation.status === "conflict") return c.json({ error: "This draft changed. Reopen it before sending." }, 409);
+
+	const keys: string[] = [];
+	let attachments = data.attachments;
+	let stored;
+	try {
+		if (!attachments && draft_id) {
+			const draft = await stub.getEmail(draft_id);
+			if (!draft) {
+				await stub.rejectSend(requestId, keys);
+				return c.json({ error: "Draft not found." }, 409);
+			}
+			attachments = [];
+			if (draft.attachments.reduce((size, file) => size + Math.ceil(file.size / 3) * 4, 0) > MAX_COMPOSE_BYTES) {
+				await stub.rejectSend(requestId, keys);
+				return c.json({ error: "Attachments are too large." }, 413);
+			}
+			for (const file of draft.attachments) {
+				const object = await c.env.BUCKET.get(attachmentKey(file));
+				if (!object) throw new Error("Draft attachment unavailable");
+				const attachment: UploadAttachment = {
+					filename: file.filename, type: file.mimetype,
+					content: asBase64(await object.arrayBuffer()),
+					disposition: file.disposition === "inline" ? "inline" : "attachment",
+					contentId: file.content_id || undefined,
+				};
+				attachments.push(attachment);
+			}
+		}
+		// deixa margem para headers, transfer encoding e delimitadores do provedor
+		const total = new TextEncoder().encode((html || "") + (text || "")).length * 3
+			+ (attachments || []).reduce((size, file) => size + Math.ceil(file.content.length * 78 / 76) + 1000, 0);
+		if (total > MAX_COMPOSE_BYTES) {
+			await stub.rejectSend(requestId, keys);
+			return c.json({ error: "Message and attachments are too large." }, 413);
+		}
+		stored = await storeAttachments(c.env.BUCKET, stub, keys, messageId, attachments);
+	} catch (error) {
+		console.error("Failed to prepare outgoing email", error);
+		await stub.rejectSend(requestId, keys);
+		return c.json({ error: "Could not prepare the message. It was not sent." }, 500);
 	}
 
-	const { messageId, outgoingMessageId } = generateMessageId(fromDomain);
-
-	const rateLimitError = await (stub as unknown as RateLimitStub)
-		.checkSendRateLimit();
-	if (rateLimitError) {
-		return c.json({ error: rateLimitError }, 429);
+	let providerId;
+	try {
+		const result = await sendEmail(c.env.EMAIL, {
+			to: recipients, cc: copies.length ? copies : undefined, bcc: blindCopies.length ? blindCopies : undefined,
+			from, subject, html, text, attachments,
+			headers: originalMsgId ? buildThreadingHeaders(originalMsgId, references) : undefined,
+		});
+		providerId = result.messageId.replace(/^<|>$/g, "") || outgoingMessageId;
+	} catch (error) {
+		const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
+		const rejection = rejections.get(code);
+		if (rejection) {
+			await stub.rejectSend(requestId, keys);
+			return c.json({ status: "rejected", error: rejection }, 422);
+		}
+		await cleanStagedObjects(stub, keys);
+		await stub.stopSend(requestId).catch(() => {});
+		return uncertain(c);
 	}
 
-	const attachmentData = await storeAttachments(c.env.BUCKET, messageId, attachments);
-
-	await stub.createEmail(
-		Folders.SENT,
-		{
-			id: messageId,
-			subject,
-			sender: fromEmail,
-			recipient: toStr,
-			cc: cc ? (Array.isArray(cc) ? cc.join(", ") : cc).toLowerCase() : null,
-			bcc: bcc ? (Array.isArray(bcc) ? bcc.join(", ") : bcc).toLowerCase() : null,
-			date: new Date().toISOString(),
-			body: html || text || "",
-			in_reply_to: originalMsgId,
-			email_references: JSON.stringify(references),
-			thread_id: thread_id,
-			message_id: outgoingMessageId,
-			raw_headers: JSON.stringify([
-				{ key: "from", value: typeof from === "string" ? from : `${from.name} <${from.email}>` },
-				{ key: "to", value: Array.isArray(to) ? to.join(", ") : to },
-				...(cc ? [{ key: "cc", value: Array.isArray(cc) ? cc.join(", ") : cc }] : []),
-				...(bcc ? [{ key: "bcc", value: Array.isArray(bcc) ? bcc.join(", ") : bcc }] : []),
-				{ key: "subject", value: subject },
-				{ key: "date", value: new Date().toISOString() },
-				{ key: "message-id", value: `<${outgoingMessageId}>` },
-				...(originalMsgId ? [{ key: "in-reply-to", value: `<${originalMsgId}>` }] : []),
-				...(references.length > 0 ? [{ key: "references", value: references.map((r: string) => `<${r}>`).join(" ") }] : []),
-			]),
-		},
-		attachmentData,
-	);
-
-	await stub.markThreadRead(thread_id);
-
-	c.executionCtx.waitUntil(
-		sendEmail(c.env.EMAIL, {
-			to,
-			cc,
-			bcc,
-			from,
-			subject,
-			html,
-			text,
-			attachments: attachments?.map((att) => ({
-				content: att.content,
-				filename: att.filename,
-				type: att.type,
-				disposition: att.disposition,
-				contentId: att.contentId,
-			})),
-			headers: buildThreadingHeaders(originalMsgId, references),
-		}).catch((e) => {
-			console.error("Deferred reply delivery failed:", (e as Error).message);
-		}),
-	);
-
+	const date = new Date().toISOString();
+	const rawHeaders = [
+		{ key: "From", value: typeof from === "string" ? from : `${from.name} <${from.email}>` },
+		{ key: "To", value: addresses(recipients, true) },
+		...(copies.length ? [{ key: "Cc", value: addresses(copies, true) }] : []),
+		...(blindCopies.length ? [{ key: "Bcc", value: addresses(blindCopies, true) }] : []),
+		{ key: "Subject", value: subject }, { key: "Date", value: date },
+		{ key: "Message-ID", value: `<${providerId}>` },
+		...Object.entries(originalMsgId ? buildThreadingHeaders(originalMsgId, references) : {}).map(([key, value]) => ({ key, value })),
+	];
+	try {
+		await stub.completeSend(requestId, draft_id ?? null, draft_revision, {
+			id: messageId, subject, sender: sender.fromEmail, recipient: addresses(recipients).toLowerCase(),
+			cc: addresses(copies).toLowerCase() || null, bcc: addresses(blindCopies).toLowerCase() || null,
+			date, body: html || text || "", in_reply_to: originalMsgId, thread_id: threadId,
+			email_references: references.length ? JSON.stringify(references) : null,
+			message_id: providerId, raw_headers: JSON.stringify(rawHeaders),
+		}, stored);
+	} catch (error) {
+		console.error("Provider accepted email but recording it failed", error);
+		await stub.stopSend(requestId).catch(() => {});
+		return c.json({ status: "accepted", error: "The provider accepted the email, but Sent could not be updated. Do not resend." }, 502);
+	}
 	return c.json({ id: messageId, status: "sent" }, 202);
 }
 
-export async function handleForwardEmail(c: AppContext) {
-	const mailboxId = c.req.param("mailboxId") ?? "";
-	const id = c.req.param("id") ?? "";
-	const body = SendEmailRequestSchema.parse(await c.req.json());
-	const { to, cc, bcc, from, subject, html, text, attachments } = body;
-
-	const stub = c.var.mailboxStub;
-	const rawOriginal = (await stub.getEmail(id)) as EmailFull | null;
-
-	if (!rawOriginal) {
-		return c.json({ error: "Original email not found" }, 404);
-	}
-
-	await resolveOriginalEmail(stub, rawOriginal);
-
-	let toStr: string, fromEmail: string, fromDomain: string;
-	try {
-		({ toStr, fromEmail, fromDomain } = validateSender(to, from, mailboxId));
-	} catch (e) {
-		if (e instanceof SenderValidationError) return c.json({ error: e.message }, 400);
-		throw e;
-	}
-
-	const { messageId, outgoingMessageId } = generateMessageId(fromDomain);
-
-	const rateLimitError = await (stub as unknown as RateLimitStub)
-		.checkSendRateLimit();
-	if (rateLimitError) {
-		return c.json({ error: rateLimitError }, 429);
-	}
-
-	const attachmentData = await storeAttachments(c.env.BUCKET, messageId, attachments);
-
-	await stub.createEmail(
-		Folders.SENT,
-		{
-			id: messageId,
-			subject,
-			sender: fromEmail,
-			recipient: toStr,
-			cc: cc ? (Array.isArray(cc) ? cc.join(", ") : cc).toLowerCase() : null,
-			bcc: bcc ? (Array.isArray(bcc) ? bcc.join(", ") : bcc).toLowerCase() : null,
-			date: new Date().toISOString(),
-			body: html || text || "",
-			in_reply_to: null,
-			email_references: null,
-			thread_id: messageId,
-			message_id: outgoingMessageId,
-			raw_headers: JSON.stringify([
-				{ key: "from", value: typeof from === "string" ? from : `${from.name} <${from.email}>` },
-				{ key: "to", value: Array.isArray(to) ? to.join(", ") : to },
-				...(cc ? [{ key: "cc", value: Array.isArray(cc) ? cc.join(", ") : cc }] : []),
-				...(bcc ? [{ key: "bcc", value: Array.isArray(bcc) ? bcc.join(", ") : bcc }] : []),
-				{ key: "subject", value: subject },
-				{ key: "date", value: new Date().toISOString() },
-				{ key: "message-id", value: `<${outgoingMessageId}>` },
-			]),
-		},
-		attachmentData,
-	);
-
-	c.executionCtx.waitUntil(
-		sendEmail(c.env.EMAIL, {
-			to,
-			cc,
-			bcc,
-			from,
-			subject,
-			html,
-			text,
-			attachments: attachments?.map((att) => ({
-				content: att.content,
-				filename: att.filename,
-				type: att.type,
-				disposition: att.disposition,
-				contentId: att.contentId,
-			})),
-		}).catch((e) => {
-			console.error("Deferred forward delivery failed:", (e as Error).message);
-		}),
-	);
-
-	return c.json({ id: messageId, status: "sent" }, 202);
-}
+export const handleSendEmail = (c: AppContext) => submit(c, "new");
+export const handleReplyEmail = (c: AppContext) => submit(c, "reply");
+export const handleForwardEmail = (c: AppContext) => submit(c, "forward");

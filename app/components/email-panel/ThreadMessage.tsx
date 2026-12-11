@@ -5,6 +5,7 @@
 import { Badge, Button, Tooltip } from "@cloudflare/kumo";
 import {
 	CaretDownIcon,
+	AddressBookIcon,
 	CaretUpIcon,
 	CodeIcon,
 	PaperPlaneTiltIcon,
@@ -16,10 +17,12 @@ import EmailIframe from "~/components/EmailIframe";
 import {
 	formatDetailDate,
 	formatShortDate,
+	inlineImageUrls,
 	rewriteInlineImages,
 	stripHtml,
 } from "~/lib/utils";
 import type { Email } from "~/types";
+import { useEmail } from "~/queries/emails";
 
 interface ThreadMessageProps {
 	email: Email;
@@ -34,6 +37,7 @@ interface ThreadMessageProps {
 	onEditDraft?: () => void;
 	onDeleteDraft?: () => void;
 	onViewSource?: () => void;
+	onAddContact?: () => void;
 	onPreviewImage?: (url: string, filename: string) => void;
 }
 
@@ -66,8 +70,10 @@ export default function ThreadMessage({
 	onEditDraft,
 	onDeleteDraft,
 	onViewSource,
+	onAddContact,
 	onPreviewImage,
 }: ThreadMessageProps) {
+	const { data: fullEmail } = useEmail(mailboxId, isExpanded && email.external_body ? email.id : undefined);
 	const isSelf = email.sender === mailboxEmail;
 	const containerClassName = `${!isLast ? "border-b border-kumo-line" : ""} ${isDraft ? "border-l-2 border-l-kumo-warning bg-kumo-warning/[0.02]" : ""}`;
 	const senderLabel = isDraft ? "Draft reply" : isSelf ? "You" : email.sender;
@@ -142,6 +148,8 @@ export default function ThreadMessage({
 								/>
 							</Tooltip>
 						)}
+						{onAddContact && <Button variant="ghost" shape="square" size="sm"
+							icon={<AddressBookIcon size={14} />} aria-label="Add message contact" onClick={onAddContact} />}
 						<button
 							type="button"
 							onClick={onToggleExpand}
@@ -158,13 +166,14 @@ export default function ThreadMessage({
 
 				<div className="md:ml-[42px]">
 					<EmailIframe
+					key={email.id} inlineImageUrls={inlineImageUrls(mailboxId || "", email.id, email.attachments)}
 						body={rewriteInlineImages(
-							email.body || "",
+							fullEmail?.body || email.body || "",
 							mailboxId || "",
 							email.id,
 							email.attachments,
 						)}
-						autoSize
+						inThread
 					/>
 				</div>
 

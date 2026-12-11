@@ -2,11 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-/**
- * Shared attachment storage logic.
- * Eliminates the triplicated atob → Uint8Array → R2.put pattern.
- */
-import type { Env } from "../types";
+import type { MailboxDO } from "../durableObject";
 
 export interface StoredAttachment {
 	id: string;
@@ -18,40 +14,72 @@ export interface StoredAttachment {
 	disposition: string;
 }
 
-/**
- * Store base64-encoded attachments to R2 and return metadata for the DO.
- */
-export async function storeAttachments(
-	bucket: Env["BUCKET"],
-	emailId: string,
-	attachments?: {
-		content: string;
-		filename: string;
-		type: string;
-		disposition: string;
-		contentId?: string;
-	}[],
-): Promise<StoredAttachment[]> {
-	if (!attachments?.length) return [];
+export interface UploadAttachment {
+	content: string;
+	filename: string;
+	type: string;
+	disposition: "attachment" | "inline";
+	contentId?: string;
+}
 
+export function attachmentKey(att: { email_id: string; id: string; filename: string }) {
+	return `attachments/${att.email_id}/${att.id}/${att.filename}`;
+}
+
+export function mimeKey(id: string) { return `messages/${id}/original.eml`; }
+export function bodyKey(id: string) { return `messages/${id}/body`; }
+
+export function safeFilename(filename: string) {
+	const clean = filename.replace(/[/\\:*?"<>|\u0000-\u001f\u007f]|[\uD800-\uDFFF]/gu, "_").trim();
+	return Array.from(clean).slice(0, 180).join("") || "untitled";
+}
+
+export function safeImageType(type: string) {
+	return /^image\/(png|jpeg|gif|webp|avif|bmp)$/i.test(type);
+}
+
+export async function putAttachment(
+	bucket: R2Bucket,
+	stub: DurableObjectStub<MailboxDO>,
+	keys: string[],
+	emailId: string,
+	file: Omit<StoredAttachment, "id" | "email_id" | "size">,
+	bytes: ArrayBuffer | Uint8Array<ArrayBuffer>,
+) {
+	const attachment = { ...file, id: crypto.randomUUID(), email_id: emailId,
+		filename: safeFilename(file.filename), size: bytes.byteLength };
+	const key = attachmentKey(attachment);
+	keys.push(key);
+	await stub.stageObjects([key]);
+	await bucket.put(key, bytes);
+	return attachment;
+}
+
+export async function storeAttachments(
+	bucket: R2Bucket,
+	stub: DurableObjectStub<MailboxDO>,
+	keys: string[],
+	emailId: string,
+	attachments: UploadAttachment[] = [],
+) {
 	const results: StoredAttachment[] = [];
 	for (const att of attachments) {
-		const attachmentId = crypto.randomUUID();
-		// Sanitize filename to prevent path traversal in R2 keys
-		const safeFilename = (att.filename || "untitled").replace(/[\/\\:*?"<>|\x00-\x1f]/g, "_");
-		const key = `attachments/${emailId}/${attachmentId}/${safeFilename}`;
-		const binaryStr = atob(att.content);
-		const bytes = Uint8Array.from(binaryStr, (c) => c.charCodeAt(0));
-		await bucket.put(key, bytes);
-		results.push({
-			id: attachmentId,
-			email_id: emailId,
-			filename: safeFilename,
-			mimetype: att.type,
-			size: bytes.byteLength,
-			content_id: att.contentId || null,
-			disposition: att.disposition,
-		});
+		const binary = atob(att.content);
+		const bytes = new Uint8Array(binary.length);
+		for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+		results.push(await putAttachment(bucket, stub, keys, emailId, {
+			filename: att.filename, mimetype: att.type,
+			content_id: att.contentId || null, disposition: att.disposition,
+		}, bytes));
 	}
 	return results;
+}
+
+export async function cleanStagedObjects(stub: DurableObjectStub<MailboxDO>, keys: string[]) {
+	if (!keys.length) return;
+	try {
+		await stub.queueObjectCleanup(keys);
+	} catch (error) {
+		console.error("Could not queue staged object cleanup", error);
+	}
 }

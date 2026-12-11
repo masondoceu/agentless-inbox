@@ -5,21 +5,25 @@
 import { Badge, Button, Dialog, Input, Tooltip } from "@cloudflare/kumo";
 import {
 	ArchiveIcon,
+	AddressBookIcon,
 	CaretLeftIcon,
 	FileIcon,
 	FolderIcon,
 	PaperPlaneTiltIcon,
 	PencilSimpleIcon,
 	PlusIcon,
+	StarIcon,
 	TrashIcon,
 	TrayIcon,
+	StackIcon,
 } from "@phosphor-icons/react";
 import { useMemo, useState } from "react";
-import { NavLink, useNavigate, useParams } from "react-router";
+import { NavLink, useLocation, useNavigate, useParams } from "react-router";
 import { Folders, SYSTEM_FOLDER_IDS } from "shared/folders";
 import { useCreateFolder, useFolders } from "~/queries/folders";
-import { useMailbox } from "~/queries/mailboxes";
+import { useMailbox, useMailboxes } from "~/queries/mailboxes";
 import { useUIStore } from "~/hooks/useUIStore";
+import { useMailShortcuts } from "~/hooks/useMailShortcuts";
 
 const FOLDER_ICONS: Record<string, React.ReactNode> = {
 	[Folders.INBOX]: <TrayIcon size={18} weight="regular" />,
@@ -27,12 +31,14 @@ const FOLDER_ICONS: Record<string, React.ReactNode> = {
 	[Folders.DRAFT]: <FileIcon size={18} weight="regular" />,
 	[Folders.ARCHIVE]: <ArchiveIcon size={18} weight="regular" />,
 	[Folders.TRASH]: <TrashIcon size={18} weight="regular" />,
+	[Folders.STARRED]: <StarIcon size={18} weight="regular" />,
 };
 
 const SYSTEM_FOLDER_LINKS = [
 	{ id: Folders.INBOX, label: "Inbox" },
 	{ id: Folders.SENT, label: "Sent" },
 	{ id: Folders.DRAFT, label: "Drafts" },
+	{ id: Folders.STARRED, label: "Starred" },
 	{ id: Folders.ARCHIVE, label: "Archive" },
 	{ id: Folders.TRASH, label: "Trash" },
 ];
@@ -73,15 +79,24 @@ function FolderLink({
 	);
 }
 
-export default function Sidebar() {
+export default function Sidebar({ onCompose }: { onCompose?: () => void } = {}) {
 	const { mailboxId } = useParams<{ mailboxId: string }>();
 	const navigate = useNavigate();
+	const { pathname } = useLocation();
 	const { data: folders = [] } = useFolders(mailboxId);
 	const createFolderMutation = useCreateFolder();
-	const { startCompose, closeSidebar } = useUIStore();
+	const { startCompose, openComposeModal, closeSidebar, isSidebarOpen } = useUIStore();
 	const { data: currentMailbox } = useMailbox(mailboxId);
+	const { data: mailboxes = [] } = useMailboxes();
 	const [isCreateFolderOpen, setIsCreateFolderOpen] = useState(false);
 	const [newFolderName, setNewFolderName] = useState("");
+	const compose = () => {
+		if (onCompose) onCompose();
+		else if (/\/(contacts|settings)$/.test(pathname)) openComposeModal();
+		else startCompose();
+		closeSidebar();
+	};
+	useMailShortcuts({ c: mailboxId || onCompose ? compose : undefined, escape: isSidebarOpen ? closeSidebar : undefined });
 
 	const customFolders = useMemo(
 		() =>
@@ -135,31 +150,35 @@ export default function Sidebar() {
 					<CaretLeftIcon size={14} />
 					<span>Mailboxes</span>
 				</button>
-				<div className="px-1">
+				{mailboxId && <div className="px-1">
 					<div className="text-base font-semibold text-kumo-default truncate">
 						{displayName}
 					</div>
 					<div className="text-sm text-kumo-subtle truncate mt-0.5">
 						{currentMailbox?.email || mailboxId}
 					</div>
-				</div>
+				</div>}
 			</div>
 
 			{/* Compose */}
-			<div className="px-3 py-3">
+			{(mailboxId || onCompose) && <div className="px-3 py-3">
 				<Button
 					variant="primary"
 					icon={<PencilSimpleIcon size={16} />}
-					onClick={() => startCompose()}
+					onClick={compose}
 					className="w-full"
 				>
 					Compose
 				</Button>
-			</div>
+			</div>}
 
 			{/* Navigation */}
 			<nav className="flex-1 overflow-y-auto px-2 space-y-0.5">
-				{SYSTEM_FOLDER_LINKS.map((folder) => (
+				<FolderLink to="/inboxes" icon={<StackIcon size={18} />} label="All Inboxes" onClick={handleNavClick} />
+				{!mailboxId && mailboxes.map((mailbox) => <FolderLink key={mailbox.id}
+					to={`/mailbox/${encodeURIComponent(mailbox.id)}/emails/inbox`} icon={<TrayIcon size={18} />}
+					label={mailbox.email} onClick={handleNavClick} />)}
+				{mailboxId && SYSTEM_FOLDER_LINKS.map((folder) => (
 					<FolderLink
 						key={folder.id}
 						to={`/mailbox/${mailboxId}/emails/${folder.id}`}
@@ -169,6 +188,8 @@ export default function Sidebar() {
 						onClick={handleNavClick}
 					/>
 				))}
+				{mailboxId && <FolderLink to={`/mailbox/${encodeURIComponent(mailboxId)}/contacts`} icon={<AddressBookIcon size={18} />}
+					label="Contacts" onClick={handleNavClick} />}
 
 				{/* Custom folders */}
 				{customFolders.length > 0 && (
@@ -202,7 +223,7 @@ export default function Sidebar() {
 				)}
 
 				{/* Add folder button when no custom folders */}
-				{customFolders.length === 0 && (
+				{mailboxId && customFolders.length === 0 && (
 					<div className="pt-5">
 						<div className="flex items-center justify-between px-3 mb-1.5">
 							<span className="text-xs uppercase tracking-wider font-semibold text-kumo-subtle">

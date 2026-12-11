@@ -3,9 +3,10 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import api from "~/services/api";
+import api, { type DraftInput } from "~/services/api";
 import type { Email } from "~/types";
 import { queryKeys } from "./keys";
+import { refreshMailActivity } from "./activity";
 
 // ---------- Types ----------
 
@@ -19,7 +20,7 @@ interface EmailListResponse {
 export function useEmails(
 	mailboxId: string | undefined,
 	params: Record<string, string>,
-	options?: { enabled?: boolean; refetchInterval?: number },
+	options?: { enabled?: boolean },
 ) {
 	const queryParams = params.folder
 		? { ...params, threaded: "true" }
@@ -43,7 +44,6 @@ export function useEmails(
 			return { emails: arr, totalCount: arr.length };
 		},
 		enabled: !!mailboxId && (options?.enabled ?? true),
-		refetchInterval: options?.refetchInterval,
 	});
 }
 
@@ -79,7 +79,7 @@ export function useThreadReplies(
 			// Populate individual email detail caches so clicking a thread
 			// message in the panel doesn't re-fetch.
 			for (const email of emails) {
-				qc.setQueryData(
+				if (!email.external_body) qc.setQueryData(
 					queryKeys.emails.detail(mailboxId!, email.id),
 					email,
 				);
@@ -96,8 +96,11 @@ export function useThreadReplies(
 /** Invalidate both the email list and folder counts after any email mutation. */
 function useInvalidateEmailData() {
 	const qc = useQueryClient();
-	return (mailboxId: string) => {
+	return (mailboxId: string, activity = true) => {
+		if (activity) refreshMailActivity(qc);
 		qc.invalidateQueries({ queryKey: ["emails", mailboxId] });
+		qc.invalidateQueries({ queryKey: ["inboxes"] });
+		qc.invalidateQueries({ queryKey: ["recipients", mailboxId] });
 		qc.invalidateQueries({
 			queryKey: queryKeys.folders.list(mailboxId),
 		});
@@ -178,8 +181,10 @@ export function useUpdateEmail() {
 			}
 		},
 		onSettled: (_data, _err, { mailboxId }) => {
+			refreshMailActivity(qc);
 			// Always refetch to ensure server truth
 			qc.invalidateQueries({ queryKey: ["emails", mailboxId] });
+			qc.invalidateQueries({ queryKey: ["inboxes"] });
 			qc.invalidateQueries({
 				queryKey: queryKeys.folders.list(mailboxId),
 			});
@@ -196,7 +201,9 @@ export function useMarkThreadRead() {
 		}: { mailboxId: string; threadId: string }) =>
 			api.markThreadRead(mailboxId, threadId),
 		onSuccess: (_data, { mailboxId }) => {
+			refreshMailActivity(qc);
 			qc.invalidateQueries({ queryKey: ["emails", mailboxId] });
+			qc.invalidateQueries({ queryKey: ["inboxes"] });
 			qc.invalidateQueries({
 				queryKey: queryKeys.folders.list(mailboxId),
 			});
@@ -237,18 +244,9 @@ export function useSaveDraft() {
 			draft,
 		}: {
 			mailboxId: string;
-			draft: {
-				to?: string;
-				cc?: string;
-				bcc?: string;
-				subject?: string;
-				body: string;
-				in_reply_to?: string;
-				thread_id?: string;
-				draft_id?: string;
-			};
+			draft: DraftInput;
 		}) => api.saveDraft(mailboxId, draft),
-		onSuccess: (_data, { mailboxId }) => invalidate(mailboxId),
+		onSuccess: (_data, { mailboxId }) => invalidate(mailboxId, false),
 	});
 }
 

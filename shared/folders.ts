@@ -9,6 +9,7 @@ export const Folders = {
 	ARCHIVE: "archive",
 	TRASH: "trash",
 	SPAM: "spam",
+	STARRED: "~starred",
 } as const;
 
 export type FolderId = (typeof Folders)[keyof typeof Folders];
@@ -23,6 +24,7 @@ export const SYSTEM_FOLDER_IDS: readonly FolderId[] = [
 	Folders.DRAFT,
 	Folders.ARCHIVE,
 	Folders.TRASH,
+	Folders.STARRED,
 ];
 
 /**
@@ -35,6 +37,7 @@ export const FOLDER_DISPLAY_NAMES: Record<string, string> = {
 	[Folders.ARCHIVE]: "Archive",
 	[Folders.TRASH]: "Trash",
 	[Folders.SPAM]: "Spam",
+	[Folders.STARRED]: "Starred",
 };
 
 /**

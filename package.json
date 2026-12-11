@@ -1,5 +1,15 @@
 {
 	"name": "agentless-inbox",
+	"version": "0.0.103-indev.1",
+	"edition": "Quality of Life Edition",
+	"repository": "https://github.com/masondoceu/agentless-inbox",
+	"upstream": {
+		"name": "Agentic Inbox",
+		"repository": "https://github.com/cloudflare/agentic-inbox",
+		"commit": "48039bb6785af34e592c2966f87cde2b255c4c80",
+		"revision": "20260417.48039bb",
+		"version": null
+	},
 	"private": true,
 	"license": "Apache-2.0",
 	"type": "module",
@@ -18,6 +28,7 @@
 		"deploy": "npm run build && wrangler deploy",
 		"dev": "react-router dev",
 		"preview": "npm run build && vite preview",
+		"test": "node --test",
 		"typecheck": "npm run cf-typegen && react-router typegen && tsc -b"
 	},
 	"dependencies": {

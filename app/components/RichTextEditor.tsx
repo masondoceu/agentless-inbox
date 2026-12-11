@@ -18,6 +18,7 @@ import {
 	TextUnderlineIcon,
 } from "@phosphor-icons/react";
 import { Color } from "@tiptap/extension-color";
+import { Node } from "@tiptap/core";
 import Highlight from "@tiptap/extension-highlight";
 import TiptapImage from "@tiptap/extension-image";
 import LinkExtension from "@tiptap/extension-link";
@@ -33,6 +34,14 @@ interface RichTextEditorProps {
 	onChange: (value: string) => void;
 }
 
+const MailSignature = Node.create({
+	name: "mailSignature",
+	group: "block",
+	content: "block+",
+	parseHTML: () => [{ tag: "div[data-mail-signature]" }],
+	renderHTML: () => ["div", { "data-mail-signature": "" }, 0],
+});
+
 export default function RichTextEditor({
 	value,
 	onChange,
@@ -40,6 +49,7 @@ export default function RichTextEditor({
 	const editor = useEditor({
 		extensions: [
 			StarterKit,
+			MailSignature,
 			Underline,
 			TextAlign.configure({ types: ["heading", "paragraph"] }),
 			LinkExtension.configure({ openOnClick: false }),
@@ -62,14 +72,8 @@ export default function RichTextEditor({
 
 	useEffect(() => {
 		if (editor && !editor.isDestroyed && value !== editor.getHTML()) {
-			editor.commands.setContent(value);
-			// Place cursor at the start of the document (above quoted text)
-			const rafId = requestAnimationFrame(() => {
-				if (!editor.isDestroyed) {
-					editor.commands.focus('start');
-				}
-			});
-			return () => cancelAnimationFrame(rafId);
+			editor.commands.setContent(value, { emitUpdate: false });
+			editor.commands.setTextSelection(1);
 		}
 	}, [value, editor]);
 

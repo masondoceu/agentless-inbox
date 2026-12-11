@@ -4,6 +4,7 @@
 
 import { create } from "zustand";
 import type { Email } from "~/types";
+import type { DraftSnapshot } from "~/lib/compose-drafts";
 
 export type ComposeMode = "new" | "reply" | "reply-all" | "forward";
 
@@ -12,6 +13,8 @@ export interface ComposeOptions {
 	originalEmail?: Email | null;
 	/** When editing a draft, this holds the draft email to pre-fill the composer */
 	draftEmail?: Email | null;
+	recovered?: DraftSnapshot;
+	recipients?: string;
 }
 
 interface UIState {
@@ -26,6 +29,7 @@ interface UIState {
 
 	// Compose options
 	composeOptions: ComposeOptions;
+	composeKey: number;
 
 	// Mobile sidebar
 	isSidebarOpen: boolean;
@@ -44,6 +48,7 @@ export const useUIStore = create<UIState>((set, get) => ({
 	isComposing: false,
 	_previousEmailId: null,
 	composeOptions: { mode: "new", originalEmail: null },
+	composeKey: 0,
 	isComposeModalOpen: false,
 	isSidebarOpen: false,
 
@@ -59,6 +64,7 @@ export const useUIStore = create<UIState>((set, get) => ({
 				// Keep selectedEmailId when replying/forwarding so the thread stays visible
 				selectedEmailId: isReplyOrForward ? state.selectedEmailId : null,
 				composeOptions: options || { mode: "new", originalEmail: null },
+				composeKey: state.composeKey + 1,
 				isSidebarOpen: false,
 			};
 		}),
@@ -78,10 +84,11 @@ export const useUIStore = create<UIState>((set, get) => ({
 	toggleSidebar: () => set({ isSidebarOpen: !get().isSidebarOpen }),
 
 	openComposeModal: (options) =>
-		set({
+		set((state) => ({
 			composeOptions: options || { mode: "new", originalEmail: null },
+			composeKey: state.composeKey + 1,
 			isComposeModalOpen: true,
-		}),
+		})),
 
 	closeComposeModal: () =>
 		set({

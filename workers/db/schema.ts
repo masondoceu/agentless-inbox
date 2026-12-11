@@ -29,6 +29,12 @@ export const emails = sqliteTable("emails", {
 	thread_id: text("thread_id"),
 	message_id: text("message_id"),
 	raw_headers: text("raw_headers"),
+	has_original: integer("has_original").notNull().default(0),
+	external_body: integer("external_body").notNull().default(0),
+	ingest_key: text("ingest_key"),
+	draft_revision: integer("draft_revision").notNull().default(0),
+	draft_write_id: text("draft_write_id"),
+	compose_mode: text("compose_mode"),
 });
 
 export const attachments = sqliteTable("attachments", {

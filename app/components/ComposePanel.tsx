@@ -2,16 +2,18 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-import { Banner, Button, Input } from "@cloudflare/kumo";
+import { Banner, Button, Input, Loader } from "@cloudflare/kumo";
 import { FloppyDiskIcon, PaperPlaneTiltIcon, XIcon } from "@phosphor-icons/react";
 import { useParams } from "react-router";
 import { useComposeForm } from "~/hooks/useComposeForm";
+import { sendWithKeyboard, useMailShortcuts } from "~/hooks/useMailShortcuts";
+import RecipientFields from "./RecipientFields";
+import ComposeAttachments from "./ComposeAttachments";
 import RichTextEditor from "./RichTextEditor";
 
 export default function ComposePanel() {
-	const { mailboxId, folder } = useParams<{
+	const { mailboxId } = useParams<{
 		mailboxId: string;
-		folder: string;
 	}>();
 
 	const {
@@ -29,13 +31,17 @@ export default function ComposePanel() {
 		setBody,
 		error,
 		isSavingDraft,
+		files, addFiles, removeFile, initialized, uncertain,
 		isSending,
 		formTitle,
 		handleSaveDraft,
 		handleSend,
+		discard,
 		closeCompose,
 		closePanel,
-	} = useComposeForm(mailboxId, folder);
+	} = useComposeForm(mailboxId);
+	useMailShortcuts({ escape: initialized && !isSending ? closeCompose : undefined }, true);
+	if (!initialized) return <div className="flex justify-center py-12"><Loader /></div>;
 
 	return (
 		<div className="flex flex-col h-full bg-kumo-base">
@@ -57,72 +63,25 @@ export default function ComposePanel() {
 			</div>
 
 			<form
-				onSubmit={(e) => handleSend(e, closePanel)}
+				onKeyDownCapture={sendWithKeyboard}
+				inert={isSending}
+				onDragOver={(event) => {
+				if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+			}}
+			onDrop={(event) => {
+				if (!event.dataTransfer.files.length) return;
+				event.preventDefault();
+				addFiles(event.dataTransfer.files);
+			}}
+			onSubmit={(e) => handleSend(e, closePanel)}
 				className="flex flex-col flex-1 min-h-0 overflow-y-auto"
 			>
 				<div className="p-4 md:p-6 space-y-4">
 					{error && <Banner variant="error" text={error} />}
 
 					<div className="space-y-3">
-						<div className="flex items-center gap-2">
-							<label className="text-sm font-medium text-kumo-subtle w-14 shrink-0">
-								To
-							</label>
-							<div className="flex-1 flex items-center gap-2 min-w-0">
-								<Input
-									type="text"
-									placeholder="recipient@example.com"
-									size="sm"
-									value={to}
-									onChange={(e) => setTo(e.target.value)}
-									required
-								/>
-								{!showCcBcc && (
-									<button
-										type="button"
-										onClick={() => setShowCcBcc(true)}
-										className="shrink-0 text-xs text-kumo-link hover:text-kumo-link-hover font-medium"
-									>
-										CC / BCC
-									</button>
-								)}
-							</div>
-						</div>
-
-						{showCcBcc && (
-							<div className="flex items-center gap-2">
-								<label className="text-sm font-medium text-kumo-subtle w-14 shrink-0">
-									CC
-								</label>
-								<div className="flex-1">
-									<Input
-										type="text"
-										size="sm"
-										value={cc}
-										onChange={(e) => setCc(e.target.value)}
-										placeholder="Separate multiple addresses with commas"
-									/>
-								</div>
-							</div>
-						)}
-
-						{showCcBcc && (
-							<div className="flex items-center gap-2">
-								<label className="text-sm font-medium text-kumo-subtle w-14 shrink-0">
-									BCC
-								</label>
-								<div className="flex-1">
-									<Input
-										type="text"
-										size="sm"
-										value={bcc}
-										onChange={(e) => setBcc(e.target.value)}
-										placeholder="Separate multiple addresses with commas"
-									/>
-								</div>
-							</div>
-						)}
-
+						<RecipientFields mailboxId={mailboxId} to={to} cc={cc} bcc={bcc} setTo={setTo} setCc={setCc} setBcc={setBcc}
+							showCcBcc={showCcBcc} setShowCcBcc={setShowCcBcc} disabled={isSending} />
 						<div className="flex items-center gap-2">
 							<label className="text-sm font-medium text-kumo-subtle w-14 shrink-0">
 								Subject
@@ -146,12 +105,13 @@ export default function ComposePanel() {
 							onChange={setBody}
 						/>
 					</div>
+					<ComposeAttachments files={files} disabled={isSending || !initialized} onAdd={addFiles} onRemove={removeFile} />
 				</div>
 
 				{/* Footer actions */}
 				<div className="mt-auto px-4 py-3 border-t border-kumo-line bg-kumo-fill/30 shrink-0 md:px-6">
-					<div className="flex items-center justify-between">
-						<Button type="button" variant="ghost" size="sm" onClick={closeCompose} disabled={isSending}>
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<Button type="button" variant="ghost" size="sm" onClick={discard} disabled={isSending}>
 							Discard
 						</Button>
 						<div className="flex items-center gap-2">
@@ -171,7 +131,7 @@ export default function ComposePanel() {
 								variant="primary"
 								size="sm"
 								loading={isSending}
-								disabled={isSavingDraft || isSending}
+								disabled={!initialized || uncertain || isSavingDraft || isSending}
 								icon={<PaperPlaneTiltIcon size={14} />}
 							>
 								{isSending ? "Sending..." : "Send"}

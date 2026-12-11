@@ -5,6 +5,7 @@
 import type { MailboxDO } from "../durableObject";
 import type { EmailFull } from "./schemas";
 import { Folders } from "../../shared/folders";
+import { recipientArray, recipientEmail, type Recipient } from "../../shared/recipients";
 
 // ── Mailbox Listing ────────────────────────────────────────────────
 
@@ -14,11 +15,17 @@ import { Folders } from "../../shared/folders";
 export async function listMailboxes(
 	bucket: R2Bucket,
 ): Promise<{ id: string; email: string }[]> {
-	const list = await bucket.list({ prefix: "mailboxes/" });
-	return list.objects.map((obj) => {
-		const id = obj.key.replace("mailboxes/", "").replace(".json", "");
-		return { id, email: id };
-	});
+	const mailboxes: { id: string; email: string }[] = [];
+	let cursor: string | undefined;
+	do {
+		const page = await bucket.list({ prefix: "mailboxes/", cursor });
+		for (const { key } of page.objects) {
+			const match = /^mailboxes\/([^/]+)\.json$/.exec(key);
+			if (match) mailboxes.push({ id: match[1], email: match[1] });
+		}
+		cursor = page.truncated ? page.cursor : undefined;
+	} while (cursor);
+	return mailboxes;
 }
 
 // ── Sender Validation ──────────────────────────────────────────────
@@ -28,11 +35,11 @@ export async function listMailboxes(
  * Returns the normalised values or throws with a user-facing message.
  */
 export function validateSender(
-	to: string | string[],
+	to: Recipient | Recipient[],
 	from: string | { email: string; name: string },
 	mailboxId: string,
 ): { toStr: string; fromEmail: string; fromDomain: string } {
-	const toStr = (Array.isArray(to) ? to.join(", ") : to).toLowerCase();
+	const toStr = recipientArray(to).map(recipientEmail).join(", ").toLowerCase();
 	const fromEmail = (typeof from === "string" ? from : from.email).toLowerCase();
 
 	if (fromEmail !== mailboxId.toLowerCase()) {

@@ -10,6 +10,23 @@
 import { createMiddleware } from "hono/factory";
 import type { MailboxDO } from "../durableObject";
 import type { Env } from "../types";
+import { listMailboxes } from "./email-helpers";
+
+function validMailboxId(id: string) {
+	return /^[^\s/\\@]+@[^\s/\\@]+$/.test(id);
+}
+
+export async function availableMailboxes(env: Env) {
+	return (await listMailboxes(env.BUCKET)).filter(({ id }) => validMailboxId(id));
+}
+
+export async function canAccessMailbox(env: Env, mailboxId: string) {
+	return validMailboxId(mailboxId) && Boolean(await env.BUCKET.head(`mailboxes/${mailboxId}.json`));
+}
+
+export function mailboxStub(env: Env, mailboxId: string) {
+	return env.MAILBOX.get(env.MAILBOX.idFromName(mailboxId));
+}
 
 export type MailboxContext = {
 	Bindings: Env;
@@ -21,21 +38,13 @@ export type MailboxContext = {
 export const requireMailbox = createMiddleware<MailboxContext>(async (c, next) => {
 	const rawId = c.req.param("mailboxId");
 	if (!rawId) return c.json({ error: "Mailbox ID required" }, 400);
-	const mailboxId = decodeURIComponent(rawId);
-
-	// Verify mailbox exists
-	const key = `mailboxes/${mailboxId}.json`;
-	const obj = await c.env.BUCKET.head(key);
-	if (!obj) {
+	const mailboxId = rawId.toLowerCase();
+	if (!(await canAccessMailbox(c.env, mailboxId))) {
 		return c.json({ error: "Not found" }, 404);
 	}
 
 	// Instantiate DO stub
-	const ns = c.env.MAILBOX;
-	const id = ns.idFromName(mailboxId);
-	const stub = ns.get(id);
-
-	c.set("mailboxStub", stub);
+	c.set("mailboxStub", mailboxStub(c.env, mailboxId));
 	
 	await next();
 });

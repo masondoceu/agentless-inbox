@@ -23,6 +23,8 @@ import {
 	ScrollRestoration,
 } from "react-router";
 import { ApiError } from "~/services/api";
+import MailActivityMonitor from "~/components/MailActivityMonitor";
+import { initialAppearance } from "~/hooks/usePreferences";
 import "./index.css";
 
 function makeQueryClient() {
@@ -77,18 +79,20 @@ const KumoLink = forwardRef<
 
 export function Layout({ children }: { children: React.ReactNode }) {
 	return (
-		<html lang="en">
+		<html lang="en" suppressHydrationWarning>
 			<head>
 				<meta charSet="UTF-8" />
-				<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+				<script dangerouslySetInnerHTML={{ __html: initialAppearance }} />
+				<link id="inbox-icon" rel="icon" type="image/svg+xml" href="/favicon.svg" />
 				<link
+					id="inbox-icon-fallback"
 					rel="icon"
 					type="image/x-icon"
 					href="/favicon.ico"
 					sizes="48x48 32x32 16x16"
 				/>
 				<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-				<title>Agentless Inbox</title>
+				<title data-inbox-title>Agentless Inbox</title>
 				<Meta />
 				<Links />
 			</head>
@@ -118,6 +122,7 @@ export default function App() {
 			<LinkProvider component={KumoLink}>
 				<TooltipProvider>
 					<Toasty>
+						<MailActivityMonitor />
 						<Outlet />
 					</Toasty>
 				</TooltipProvider>

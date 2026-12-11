@@ -4,22 +4,20 @@
 
 import { type Context, Hono } from "hono";
 import { cors } from "hono/cors";
-import PostalMime from "postal-mime";
-import { z } from "zod";
-import { sendEmail } from "./email-sender";
-import { storeAttachments, type StoredAttachment } from "./lib/attachments";
-import {
-	validateSender,
-	SenderValidationError,
-	generateMessageId,
-	buildThreadingHeaders,
-	listMailboxes,
-} from "./lib/email-helpers";
-import { SendEmailRequestSchema } from "./lib/schemas";
-import { handleReplyEmail, handleForwardEmail } from "./routes/reply-forward";
+import { z, ZodError } from "zod";
+import { bodyLimit } from "hono/body-limit";
+import { attachmentKey, cleanStagedObjects, mimeKey, safeFilename, safeImageType, storeAttachments } from "./lib/attachments";
+import { searchFilters } from "./lib/search-options";
+import { AttachmentSchema, boundedText, DraftIdSchema } from "./lib/schemas";
+import { handleSendEmail, handleReplyEmail, handleForwardEmail } from "./routes/reply-forward";
+import contactRoutes from "./routes/contacts";
+import inboxRoutes from "./routes/inboxes";
+import activityRoutes from "./routes/activity";
+import { hasMimeHeaders, ingestMime, readMime, receiveEmail } from "./lib/mime";
+import { MAX_ATTACHMENTS, MAX_COMPOSE_BYTES, MAX_MIME_BYTES } from "../shared/mail-limits";
 import { Folders } from "../shared/folders";
 import type { Env } from "./types";
-import { requireMailbox, type MailboxContext } from "./lib/mailbox";
+import { availableMailboxes, requireMailbox, type MailboxContext } from "./lib/mailbox";
 
 type AppContext = Context<MailboxContext>;
 
@@ -32,14 +30,19 @@ const CreateMailboxBody = z.object({
 });
 
 const DraftBody = z.object({
-	to: z.string().optional(),
-	cc: z.string().optional(),
-	bcc: z.string().optional(),
-	subject: z.string().optional(),
-	body: z.string(),
-	in_reply_to: z.string().optional(),
-	thread_id: z.string().optional(),
-	draft_id: z.string().optional(),
+	to: z.string().max(16384).optional(),
+	cc: z.string().max(16384).optional(),
+	bcc: z.string().max(16384).optional(),
+	subject: z.string().max(998).optional(),
+	body: boundedText,
+	in_reply_to: z.string().max(998).optional(),
+	references: z.array(z.string().max(998).regex(/^[^<>\s]+$/)).max(50).optional(),
+	thread_id: z.string().max(998).optional(),
+	draft_id: DraftIdSchema.optional(),
+	revision: z.number().int().nonnegative().optional(),
+	write_id: z.string().uuid().optional(),
+	compose_mode: z.enum(["new", "reply", "reply-all", "forward"]).optional(),
+	attachments: z.array(AttachmentSchema).max(MAX_ATTACHMENTS).optional(),
 });
 
 // -- Helpers --------------------------------------------------------
@@ -82,6 +85,26 @@ app.use("/api/*", cors({
 	},
 }));
 app.use("/api/v1/mailboxes/:mailboxId/*", requireMailbox);
+app.use("/api/*", async (c, next) => {
+	const origin = c.req.header("Origin");
+	if (origin && !["GET", "HEAD", "OPTIONS"].includes(c.req.method) && origin !== new URL(c.req.url).origin) {
+		return c.json({ error: "Cross-origin request refused." }, 403);
+	}
+	await next();
+});
+
+app.onError((error, c) => {
+	if (error instanceof ZodError || error instanceof SyntaxError) return c.json({ error: "Invalid request." }, 400);
+	console.error("Mailbox request failed", error);
+	return c.json({ error: "Mailbox request failed." }, 500);
+});
+app.use("/api/v1/mailboxes/:mailboxId/drafts", bodyLimit({ maxSize: MAX_COMPOSE_BYTES }));
+app.use("/api/v1/mailboxes/:mailboxId/emails", bodyLimit({ maxSize: MAX_COMPOSE_BYTES }));
+app.use("/api/v1/mailboxes/:mailboxId/emails/:id/reply", bodyLimit({ maxSize: MAX_COMPOSE_BYTES }));
+app.use("/api/v1/mailboxes/:mailboxId/emails/:id/forward", bodyLimit({ maxSize: MAX_COMPOSE_BYTES }));
+app.route("/", contactRoutes);
+app.route("/", inboxRoutes);
+app.route("/", activityRoutes);
 
 // -- Config ---------------------------------------------------------
 
@@ -95,24 +118,23 @@ app.get("/api/v1/config", (c) => {
 // -- Mailboxes ------------------------------------------------------
 
 app.get("/api/v1/mailboxes", async (c) => {
-	const allMailboxes = await listMailboxes(c.env.BUCKET);
+	const allMailboxes = await availableMailboxes(c.env);
 	return c.json(allMailboxes.map((m) => ({ ...m, name: m.id })));
 });
 
 app.post("/api/v1/mailboxes", async (c) => {
 	const { name, settings, email: rawEmail } = CreateMailboxBody.parse(await c.req.json());
 	const email = rawEmail.toLowerCase();
+	const domains = c.env.DOMAINS.split(",").map((domain) => domain.trim().toLowerCase()).filter(Boolean);
+	if (!domains.includes(email.split("@").at(-1)!)) return c.json({ error: "Mailbox domain is not configured." }, 403);
 	const allowedAddresses = (c.env.EMAIL_ADDRESSES ?? []) as string[];
 	if (allowedAddresses.length > 0 && !allowedAddresses.map((a) => a.toLowerCase()).includes(email)) {
 		return c.json({ error: "Mailbox creation is restricted to configured EMAIL_ADDRESSES" }, 403);
 	}
-	const key = `mailboxes/${email}.json`;
-	if (await c.env.BUCKET.head(key)) return c.json({ error: "Mailbox already exists" }, 409);
 	const defaultSettings = { fromName: name, forwarding: { enabled: false, email: "" }, signature: { enabled: false, text: "" }, autoReply: { enabled: false, subject: "", message: "" } };
 	const finalSettings = { ...defaultSettings, ...settings };
-	await c.env.BUCKET.put(key, JSON.stringify(finalSettings));
 	const stub = c.env.MAILBOX.get(c.env.MAILBOX.idFromName(email));
-	await stub.getFolders();
+	if (!(await stub.registerMailbox(email, JSON.stringify(finalSettings)))) return c.json({ error: "Mailbox already exists" }, 409);
 	return c.json({ id: email, email, name, settings: finalSettings }, 201);
 });
 
@@ -127,8 +149,11 @@ app.put("/api/v1/mailboxes/:mailboxId", async (c) => {
 	const mailboxId = c.req.param("mailboxId")!;
 	const { settings } = (await c.req.json()) as { settings: Record<string, unknown> };
 	const key = `mailboxes/${mailboxId}.json`;
-	if (!(await c.env.BUCKET.head(key))) return c.json({ error: "Not found" }, 404);
-	await c.env.BUCKET.put(key, JSON.stringify(settings));
+	const current = await c.env.BUCKET.head(key);
+	if (!current) return c.json({ error: "Not found" }, 404);
+	if (!(await c.env.BUCKET.put(key, JSON.stringify(settings), { onlyIf: { etagMatches: current.etag } }))) {
+		return c.json({ error: "Mailbox settings changed. Reload and try again." }, 409);
+	}
 	return c.json({ id: mailboxId, name: mailboxId, email: mailboxId, settings });
 });
 
@@ -136,7 +161,7 @@ app.delete("/api/v1/mailboxes/:mailboxId", async (c) => {
 	const mailboxId = c.req.param("mailboxId")!;
 	const key = `mailboxes/${mailboxId}.json`;
 	if (!(await c.env.BUCKET.head(key))) return c.json({ error: "Not found" }, 404);
-	await c.env.BUCKET.delete(key); // TODO: also delete DO data and R2 attachment blobs
+	if (!(await c.var.mailboxStub.removeMailbox(mailboxId))) return c.json({ error: "A message is being sent from this mailbox." }, 409);
 	return c.body(null, 204);
 });
 
@@ -165,66 +190,65 @@ app.get("/api/v1/mailboxes/:mailboxId/emails", async (c: AppContext) => {
 	return c.json(emails);
 });
 
-app.post("/api/v1/mailboxes/:mailboxId/emails", async (c: AppContext) => {
-	const mailboxId = c.req.param("mailboxId")!;
-	const body = SendEmailRequestSchema.parse(await c.req.json());
-	const { to, cc, bcc, from, subject, html, text, attachments, in_reply_to, references, thread_id } = body;
+app.post("/api/v1/mailboxes/:mailboxId/emails", handleSendEmail);
 
-	let toStr: string, fromEmail: string, fromDomain: string;
-	try {
-		({ toStr, fromEmail, fromDomain } = validateSender(to, from, mailboxId));
-	} catch (e) {
-		if (e instanceof SenderValidationError) return c.json({ error: e.message }, 400);
-		throw e;
-	}
-
-	const { messageId, outgoingMessageId } = generateMessageId(fromDomain);
-	const stub = c.var.mailboxStub;
-	const rateLimitError = await (stub as any).checkSendRateLimit();
-	if (rateLimitError) return c.json({ error: rateLimitError }, 429);
-	const attachmentData = await storeAttachments(c.env.BUCKET, messageId, attachments);
-
-	await stub.createEmail(Folders.SENT, {
-		id: messageId, subject, sender: fromEmail, recipient: toStr,
-		cc: cc ? (Array.isArray(cc) ? cc.join(", ") : cc).toLowerCase() : null,
-		bcc: bcc ? (Array.isArray(bcc) ? bcc.join(", ") : bcc).toLowerCase() : null,
-		date: new Date().toISOString(), body: html || text || "",
-		in_reply_to: in_reply_to || null, email_references: references ? JSON.stringify(references) : null,
-		thread_id: thread_id || in_reply_to || messageId, message_id: outgoingMessageId,
-		raw_headers: JSON.stringify([
-			{ key: "from", value: typeof from === "string" ? from : `${from.name} <${from.email}>` },
-			{ key: "to", value: Array.isArray(to) ? to.join(", ") : to },
-			...(cc ? [{ key: "cc", value: Array.isArray(cc) ? cc.join(", ") : cc }] : []),
-			...(bcc ? [{ key: "bcc", value: Array.isArray(bcc) ? bcc.join(", ") : bcc }] : []),
-			{ key: "subject", value: subject }, { key: "date", value: new Date().toISOString() },
-			{ key: "message-id", value: `<${outgoingMessageId}>` },
-		]),
-	}, attachmentData);
-
-	c.executionCtx.waitUntil(
-		sendEmail(c.env.EMAIL, {
-			to, cc, bcc, from, subject, html, text,
-			attachments: attachments?.map((att) => ({ content: att.content, filename: att.filename, type: att.type, disposition: att.disposition || "attachment", contentId: att.contentId })),
-			...(in_reply_to ? { headers: buildThreadingHeaders(in_reply_to, references || []) } : {}),
-		}).catch((e) => console.error("Deferred email delivery failed:", (e as Error).message)),
-	);
-	return c.json({ id: messageId, status: "sent" }, 202);
+app.post("/api/v1/mailboxes/:mailboxId/bulk", async (c: AppContext) => {
+	const selection = z.object({
+		ids: z.array(z.string().min(1).max(128)).min(1).max(100),
+		folder: z.string().min(1).max(128).optional(),
+		threaded: z.boolean().default(false),
+		action: z.enum(["read", "unread", "star", "unstar", "move", "delete"]),
+		folderId: z.string().min(1).max(128).optional(),
+	}).parse(await c.req.json());
+	const affected = await c.var.mailboxStub.applyBulk(selection);
+	if (affected === null) return c.json({ error: "Folder not found." }, 400);
+	if (affected === "busy") return c.json({ error: "A selected draft is being sent." }, 409);
+	return c.json({ affected });
 });
 
 app.post("/api/v1/mailboxes/:mailboxId/drafts", async (c: AppContext) => {
 	const mailboxId = c.req.param("mailboxId")!;
-	const { to, cc, bcc, subject, body, in_reply_to, thread_id, draft_id } = DraftBody.parse(await c.req.json());
+	const { to, cc, bcc, subject, body, in_reply_to, references, thread_id, draft_id, revision, write_id, compose_mode, attachments } = DraftBody.parse(await c.req.json());
 	const stub = c.var.mailboxStub;
-	if (draft_id) await stub.deleteEmail(draft_id); // not atomic — create-then-delete would be safer
-	const messageId = crypto.randomUUID();
-	const now = new Date().toISOString();
-	await stub.createEmail(Folders.DRAFT, {
-		id: messageId, subject: subject || "", sender: mailboxId.toLowerCase(),
-		recipient: (to || "").toLowerCase(), cc: cc?.toLowerCase() || null, bcc: bcc?.toLowerCase() || null,
-		date: now, body, in_reply_to: in_reply_to || null, email_references: null,
-		thread_id: thread_id || in_reply_to || messageId,
-	}, []);
-	return c.json({ id: messageId, status: "draft", subject: subject || "", recipient: to || "", date: now }, 201);
+	const id = draft_id || crypto.randomUUID();
+	const date = new Date().toISOString();
+	const keys: string[] = [];
+	try {
+		const files = attachments ? await storeAttachments(c.env.BUCKET, stub, keys, id, attachments) : undefined;
+		const saved = await stub.saveDraft({
+			id, subject: subject || "", sender: mailboxId, recipient: to || "",
+			cc, bcc, date, body, in_reply_to, thread_id: thread_id || in_reply_to || id, compose_mode,
+			email_references: references?.length ? JSON.stringify(references) : null,
+		}, files, revision, write_id);
+		if (saved === null) {
+			await cleanStagedObjects(stub, keys);
+			return c.json({ error: "This draft changed or was already sent. Reopen it to continue." }, 409);
+		}
+		if (saved.replayed) await cleanStagedObjects(stub, keys);
+		return c.json({ id, draft_id: id, revision: saved.revision, status: "draft", subject: subject || "", recipient: to || "", date }, 201);
+	} catch (error) {
+		await cleanStagedObjects(stub, keys);
+		throw error;
+	}
+});
+
+app.post("/api/v1/mailboxes/:mailboxId/import", bodyLimit({ maxSize: MAX_MIME_BYTES }), async (c: AppContext) => {
+	const bytes = await readMime(c.req.raw.body);
+	if (!bytes || !hasMimeHeaders(bytes)) return c.json({ error: "Invalid or oversized .eml file." }, 400);
+	const id = await ingestMime(bytes, c.req.param("mailboxId")!.toLowerCase(), c.env, null);
+	return c.json({ id }, 201);
+});
+
+app.get("/api/v1/mailboxes/:mailboxId/emails/:id/original.eml", async (c: AppContext) => {
+	const id = c.req.param("id")!;
+	if (!(await c.var.mailboxStub.hasOriginal(id))) return c.notFound();
+	const object = await c.env.BUCKET.get(mimeKey(id));
+	if (!object) return c.notFound();
+	return new Response(object.body, { headers: {
+		"Content-Type": "message/rfc822", "Content-Disposition": `attachment; filename="${safeFilename(id)}.eml"`,
+		"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
+		"Content-Security-Policy": "sandbox; default-src 'none'",
+	} });
 });
 
 app.get("/api/v1/mailboxes/:mailboxId/emails/:id", async (c: AppContext) => {
@@ -243,9 +267,7 @@ app.put("/api/v1/mailboxes/:mailboxId/emails/:id", async (c: AppContext) => {
 
 app.delete("/api/v1/mailboxes/:mailboxId/emails/:id", async (c: AppContext) => {
 	const id = c.req.param("id")!;
-	const attachments = await c.var.mailboxStub.deleteEmail(id);
-	if (attachments === null) return c.json({ error: "Not found" }, 404);
-	if (attachments.length > 0) await c.env.BUCKET.delete(attachments.map((att: any) => `attachments/${id}/${att.id}/${att.filename}`));
+	if (!(await c.var.mailboxStub.deleteEmail(id))) return c.json({ error: "Not found" }, 404);
 	return c.body(null, 204);
 });
 
@@ -297,12 +319,7 @@ app.delete("/api/v1/mailboxes/:mailboxId/folders/:id", async (c: AppContext) => 
 // -- Search ---------------------------------------------------------
 
 app.get("/api/v1/mailboxes/:mailboxId/search", async (c: AppContext) => {
-	const searchOpts: Record<string, unknown> = {
-		query: c.req.query("query") || "", folder: c.req.query("folder"), from: c.req.query("from"),
-		to: c.req.query("to"), subject: c.req.query("subject"), date_start: c.req.query("date_start"),
-		date_end: c.req.query("date_end"), is_read: boolQuery(c, "is_read"),
-		is_starred: boolQuery(c, "is_starred"), has_attachment: boolQuery(c, "has_attachment"),
-	};
+	const searchOpts = searchFilters(c.req.query());
 	const stub = c.var.mailboxStub as any;
 	const emails = await stub.searchEmails({ ...searchOpts, page: intQuery(c, "page"), limit: intQuery(c, "limit") });
 	const totalCount = await stub.countSearchResults(searchOpts);
@@ -315,92 +332,16 @@ app.get("/api/v1/mailboxes/:mailboxId/emails/:emailId/attachments/:attachmentId"
 	const emailId = c.req.param("emailId")!;
 	const attachmentId = c.req.param("attachmentId")!;
 	const attachment = await c.var.mailboxStub.getAttachment(attachmentId);
-	if (!attachment) return c.json({ error: "Attachment not found" }, 404);
-	const obj = await c.env.BUCKET.get(`attachments/${emailId}/${attachmentId}/${attachment.filename}`);
+	if (!attachment || attachment.email_id !== emailId) return c.json({ error: "Attachment not found" }, 404);
+	const obj = await c.env.BUCKET.get(attachmentKey(attachment));
 	if (!obj) return c.json({ error: "Attachment file not found" }, 404);
 	const headers = new Headers();
-	headers.set("Content-Type", attachment.mimetype);
-	const sanitized = attachment.filename.replace(/[\x00-\x1f"\\]/g, "_");
-	headers.set("Content-Disposition", `attachment; filename="${sanitized}"; filename*=UTF-8''${encodeURIComponent(attachment.filename)}`);
+	headers.set("Content-Type", safeImageType(attachment.mimetype) ? attachment.mimetype : "application/octet-stream");
+	headers.set("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(safeFilename(attachment.filename)).replace(/['()*]/g, (ch) => "%" + ch.charCodeAt(0).toString(16))}`);
+	headers.set("X-Content-Type-Options", "nosniff");
+	headers.set("Cache-Control", "private, no-store");
+	headers.set("Content-Security-Policy", "sandbox; default-src 'none'");
 	return new Response(obj.body, { headers });
 });
-
-// -- Receive inbound email ------------------------------------------
-
-const MAX_EMAIL_SIZE = 25 * 1024 * 1024;
-
-async function streamToArrayBuffer(stream: ReadableStream, streamSize: number) {
-	if (streamSize > MAX_EMAIL_SIZE) throw new Error(`Email too large: ${streamSize} bytes exceeds ${MAX_EMAIL_SIZE} byte limit`);
-	if (streamSize <= 0) throw new Error(`Invalid stream size: ${streamSize}`);
-	const result = new Uint8Array(streamSize);
-	let bytesRead = 0;
-	const reader = stream.getReader();
-	while (true) {
-		const { done, value } = await reader.read();
-		if (done) break;
-		if (bytesRead + value.length > streamSize) { reader.cancel(); throw new Error(`Stream exceeds declared size`); }
-		result.set(value, bytesRead);
-		bytesRead += value.length;
-	}
-	return result;
-}
-
-async function receiveEmail(event: { raw: ReadableStream; rawSize: number }, env: Env) {
-	const rawEmail = await streamToArrayBuffer(event.raw, event.rawSize);
-	const parsedEmail = await new PostalMime().parse(rawEmail);
-
-	if (!parsedEmail.to?.length || !parsedEmail.to[0].address) throw new Error("received email with empty to");
-
-	const allowedAddresses = ((env.EMAIL_ADDRESSES ?? []) as string[]).map((a) => a.toLowerCase());
-	const allRecipients = parsedEmail.to.map((t) => t.address?.toLowerCase()).filter(Boolean) as string[];
-	const ccRecipients = (parsedEmail.cc || []).map((e) => e.address?.toLowerCase()).filter(Boolean) as string[];
-	const bccRecipients = (parsedEmail.bcc || []).map((e) => e.address?.toLowerCase()).filter(Boolean) as string[];
-
-	let mailboxId: string | undefined;
-	if (allowedAddresses.length > 0) {
-		mailboxId = allRecipients.find((addr) => allowedAddresses.includes(addr));
-		if (!mailboxId) { console.log(`Ignoring email: no recipient matches EMAIL_ADDRESSES.`); return; }
-	} else { mailboxId = allRecipients[0]; }
-	if (!mailboxId) throw new Error("received email with no valid recipient address");
-
-	const messageId = crypto.randomUUID();
-	if (!(await env.BUCKET.head(`mailboxes/${mailboxId}.json`))) { console.log(`Ignoring email for ${mailboxId}: mailbox does not exist`); return; }
-
-	const stub = env.MAILBOX.get(env.MAILBOX.idFromName(mailboxId));
-
-	const attachmentData: StoredAttachment[] = [];
-	if (parsedEmail.attachments) {
-		for (const att of parsedEmail.attachments) {
-			const attId = crypto.randomUUID();
-			const filename = (att.filename || "untitled").replace(/[\/\\:*?"<>|\x00-\x1f]/g, "_");
-			await env.BUCKET.put(`attachments/${messageId}/${attId}/${filename}`, att.content);
-			attachmentData.push({ id: attId, email_id: messageId, filename, mimetype: att.mimeType,
-				size: typeof att.content === "string" ? att.content.length : att.content.byteLength,
-				content_id: att.contentId || null, disposition: att.disposition || "attachment" });
-		}
-	}
-
-	const extractMsgId = (s: string) => { const m = s.match(/<([^>]+)>/); return m ? m[1] : s.trim().split(/\s+/)[0]; };
-	const inReplyTo = parsedEmail.inReplyTo ? extractMsgId(parsedEmail.inReplyTo) : null;
-	const emailReferences = parsedEmail.references ? parsedEmail.references.split(/\s+/).filter(Boolean).map(extractMsgId) : [];
-	let threadId = emailReferences[0] || inReplyTo || messageId;
-
-	if (!inReplyTo && emailReferences.length === 0) {
-		const subjectThread = await (stub as any).findThreadBySubject(parsedEmail.subject || "", parsedEmail.from?.address || undefined);
-		if (subjectThread) threadId = subjectThread;
-	}
-
-	const originalMessageId = parsedEmail.messageId ? extractMsgId(parsedEmail.messageId) : null;
-
-	await stub.createEmail(Folders.INBOX, {
-		id: messageId, subject: parsedEmail.subject || "",
-		sender: (parsedEmail.from?.address || "").toLowerCase(), recipient: allRecipients.join(", "),
-		cc: ccRecipients.join(", ") || null, bcc: bccRecipients.join(", ") || null,
-		date: new Date().toISOString(), // uses receive time, not the email's Date header
-		body: parsedEmail.html || parsedEmail.text || "",
-		in_reply_to: inReplyTo, email_references: emailReferences.length > 0 ? JSON.stringify(emailReferences) : null,
-		thread_id: threadId, message_id: originalMessageId, raw_headers: JSON.stringify(parsedEmail.headers),
-	}, attachmentData);
-}
 
 export { app, receiveEmail };

@@ -3,6 +3,8 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 import type { Email, Folder, Mailbox } from "~/types";
+import type { Contact, ContactFormat, ContactInput, RecipientSuggestion } from "shared/contacts";
+import type { MailActivity, MailArrival } from "shared/mail-activity";
 
 const REQUEST_TIMEOUT_MS = 30_000;
 
@@ -92,9 +94,49 @@ interface EmailListResponse {
 	totalCount: number;
 }
 
+export interface DraftInput {
+	to?: string;
+	cc?: string;
+	bcc?: string;
+	subject?: string;
+	body: string;
+	in_reply_to?: string;
+	references?: string[];
+	thread_id?: string;
+	draft_id?: string;
+	revision?: number;
+	write_id?: string;
+	compose_mode?: string;
+	attachments?: { content: string; filename: string; type: string; disposition: "attachment" | "inline"; contentId?: string }[];
+}
+
 // ---------- API client ----------
 
 const api = {
+	mailActivity: (signal?: AbortSignal) => get<MailActivity[]>("/api/v1/mail-activity", { signal }),
+	mailArrivals: (mailboxId: string, after: number, through: number, preview: boolean) =>
+		get<MailArrival[]>(`/api/v1/mailboxes/${encodeURIComponent(mailboxId)}/arrivals`, {
+			params: { after: String(after), through: String(through), preview: preview ? "yes" : "no" },
+		}),
+	contacts: (mailboxId: string, query: string, sort: string, page: number, signal?: AbortSignal) =>
+		get<{ contacts: Contact[]; total: number }>(`/api/v1/mailboxes/${encodeURIComponent(mailboxId)}/contacts`, { params: { q: query, sort, page: String(page) }, signal }),
+	saveContact: (mailboxId: string, input: ContactInput, id?: string) => id
+		? put<Contact>(`/api/v1/mailboxes/${encodeURIComponent(mailboxId)}/contacts/${encodeURIComponent(id)}`, input)
+		: post<Contact>(`/api/v1/mailboxes/${encodeURIComponent(mailboxId)}/contacts`, input),
+	deleteContacts: (mailboxId: string, ids: string[]) =>
+		post<{ deleted: number }>(`/api/v1/mailboxes/${encodeURIComponent(mailboxId)}/contacts/delete`, { ids }),
+	importContacts: (mailboxId: string, format: ContactFormat, file: File) =>
+		request<{ imported: number; duplicate: number; invalid: number; full: number }>(`/api/v1/mailboxes/${encodeURIComponent(mailboxId)}/contacts/import?format=${format}`, {
+			method: "POST", body: file, headers: { "Content-Type": "application/octet-stream" },
+		}),
+	exportContacts: (mailboxId: string, format: ContactFormat, ids?: string[]) =>
+		post<Blob>(`/api/v1/mailboxes/${encodeURIComponent(mailboxId)}/contacts/export`, { format, ids }),
+	recipients: (mailboxId: string, query: string, signal?: AbortSignal) =>
+		get<RecipientSuggestion[]>(`/api/v1/mailboxes/${encodeURIComponent(mailboxId)}/recipients`, { params: { q: query }, signal }),
+	unified: (view: "inbox" | "search", params: Record<string, string>, cursor?: string, signal?: AbortSignal) =>
+		get<{ emails: (Email & { mailboxId: string })[]; next: string | null; start: string; unread: number }>("/api/v1/inboxes", { params: { ...params, view, ...(cursor ? { cursor } : {}) }, signal }),
+	unifiedBulk: (view: "inbox" | "search", action: string, items: { mailboxId: string; id: string }[]) =>
+		post<{ results: { mailboxId: string; affected?: number; error?: string }[] }>("/api/v1/inboxes/bulk", { view, action, items }),
 	// Config
 	getConfig: () =>
 		get<{ domains: string[]; emailAddresses: string[] }>("/api/v1/config"),
@@ -123,25 +165,20 @@ const api = {
 		del<void>(`/api/v1/mailboxes/${mailboxId}/emails/${id}`),
 	moveEmail: (mailboxId: string, id: string, folderId: string) =>
 		post<void>(`/api/v1/mailboxes/${mailboxId}/emails/${id}/move`, { folderId }),
+	bulk: (mailboxId: string, selection: { ids: string[]; folder?: string; threaded: boolean; action: string; folderId?: string }) =>
+		post<{ affected: number }>(`/api/v1/mailboxes/${mailboxId}/bulk`, selection),
 	getThread: (mailboxId: string, threadId: string, opts?: { signal?: AbortSignal }) =>
 		get<Email[]>(`/api/v1/mailboxes/${mailboxId}/threads/${threadId}`, { signal: opts?.signal }),
 	markThreadRead: (mailboxId: string, threadId: string) =>
 		post<void>(`/api/v1/mailboxes/${mailboxId}/threads/${threadId}/read`),
 	getAttachment: (mailboxId: string, emailId: string, attachmentId: string) =>
 		get<Blob>(`/api/v1/mailboxes/${mailboxId}/emails/${emailId}/attachments/${attachmentId}`, { responseType: "blob" }),
-	saveDraft: (
-		mailboxId: string,
-		draft: {
-			to?: string;
-			cc?: string;
-			bcc?: string;
-			subject?: string;
-			body: string;
-			in_reply_to?: string;
-			thread_id?: string;
-			draft_id?: string;
-		},
-	) => post<{ draft_id: string }>(`/api/v1/mailboxes/${mailboxId}/drafts`, draft),
+	saveDraft: (mailboxId: string, draft: DraftInput) =>
+		post<{ id: string; draft_id: string; revision: number }>(`/api/v1/mailboxes/${mailboxId}/drafts`, draft),
+	importEmail: (mailboxId: string, file: File) =>
+		request<{ id: string }>(`/api/v1/mailboxes/${mailboxId}/import`, {
+			method: "POST", body: file, headers: { "Content-Type": "message/rfc822" },
+		}),
 	replyToEmail: (mailboxId: string, emailId: string, email: unknown) =>
 		post<void>(`/api/v1/mailboxes/${mailboxId}/emails/${emailId}/reply`, email),
 	forwardEmail: (mailboxId: string, emailId: string, email: unknown) =>

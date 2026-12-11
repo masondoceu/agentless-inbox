@@ -10,6 +10,9 @@ import * as schema from "../db/schema";
 import { Folders } from "../../shared/folders";
 import type { Env } from "../types";
 import { applyMigrations, mailboxMigrations } from "./migrations";
+import type { ContactInput } from "../../shared/contacts";
+import { contactExport, contactsPage, suggestRecipients, writeContact } from "./contacts";
+import { attachmentKey, bodyKey, mimeKey } from "../lib/attachments";
 
 /**
  * SQL expression to normalize email subjects by stripping common
@@ -22,6 +25,9 @@ const NORMALIZED_SUBJECT_SQL = `LOWER(TRIM(
 		'aw: ', ''), 'wg: ', ''), 'réf: ', ''), 'sv: ', ''),
 		're: ', ''), 'fwd: ', ''), 'fw: ', '')
 ))`;
+
+const FOLDER_FILTER_SQL = `((?1 = '${Folders.STARRED}' AND starred = 1 AND folder_id NOT IN ('trash', 'spam'))
+	OR (?1 <> '${Folders.STARRED}' AND folder_id = (SELECT id FROM folders WHERE name = ?1 OR id = ?1 LIMIT 1)))`;
 
 const ALLOWED_SORT_COLUMNS = [
 	"id",
@@ -49,7 +55,7 @@ const SORT_COLUMN_MAP = {
 	starred: schema.emails.starred,
 } satisfies Record<SortColumn, typeof schema.emails[keyof typeof schema.emails]>;
 
-interface SearchFilterOptions {
+export interface SearchFilterOptions {
 	query: string;
 	folder?: string;
 	from?: string;
@@ -62,6 +68,39 @@ interface SearchFilterOptions {
 	has_attachment?: boolean;
 }
 
+export interface MailWindow {
+	asOf: number;
+	before?: { time: number; tie: -1 | 0 | 1; id: string };
+}
+
+export interface MailListRow {
+	id: string;
+	date: string | null;
+	from?: string;
+	sender: string | null;
+	recipient: string | null;
+	subject: string | null;
+	cc?: string | null;
+	bcc?: string | null;
+	read: boolean;
+	starred: boolean;
+	folder_id: string;
+	thread_id?: string | null;
+	folder_name?: string | null;
+	snippet?: string | null;
+	sort_time?: number;
+	thread_count?: number;
+	thread_unread_count?: number;
+}
+
+function windowSql(clock: string, id: string, params: (string | number | null)[], window: MailWindow) {
+	const first = params.length + 1;
+	const before = window.before;
+	params.push(window.asOf, before?.time ?? null, before?.tie ?? 0, before?.id ?? "");
+	return `(${clock} <= ?${first} AND (?${first + 1} IS NULL OR ${clock} < ?${first + 1}
+		OR (${clock} = ?${first + 1} AND (?${first + 2} = 1 OR (?${first + 2} = 0 AND ${id} < ?${first + 3})))))`;
+}
+
 interface GetEmailsOptions {
 	folder?: string;
 	thread_id?: string;
@@ -69,6 +108,7 @@ interface GetEmailsOptions {
 	limit?: number;
 	sortColumn?: SortColumn;
 	sortDirection?: "ASC" | "DESC";
+	window?: MailWindow;
 }
 
 interface EmailData {
@@ -87,6 +127,10 @@ interface EmailData {
 	thread_id?: string | null;
 	message_id?: string | null;
 	raw_headers?: string | null;
+	has_original?: number;
+	external_body?: number;
+	ingest_key?: string | null;
+	compose_mode?: string | null;
 }
 
 interface AttachmentData {
@@ -102,11 +146,275 @@ interface AttachmentData {
 export class MailboxDO extends DurableObject<Env> {
 	declare __DURABLE_OBJECT_BRAND: never;
 	db: ReturnType<typeof drizzle>;
+	#mailboxChange: Promise<unknown> = Promise.resolve();
 
 	constructor(state: DurableObjectState, env: Env) {
 		super(state, env);
 		this.db = drizzle(this.ctx.storage, { schema });
 		applyMigrations(this.ctx.storage.sql, mailboxMigrations, this.ctx.storage);
+	}
+
+	async getContacts(query: string, sort: "name" | "email" | "updated", offset: number, limit: number) {
+		return contactsPage(this.ctx.storage.sql, query, sort, offset, limit);
+	}
+
+	async saveContact(input: ContactInput, id?: string) {
+		return this.ctx.storage.transactionSync(() => this.#closed() ? { status: "missing" as const }
+			: writeContact(this.ctx.storage.sql, input, id));
+	}
+
+	async deleteContacts(ids: string[]) {
+		return this.ctx.storage.transactionSync(() => {
+			let deleted = 0;
+			for (const id of ids) deleted += this.ctx.storage.sql.exec("DELETE FROM contacts WHERE id = ?", id).rowsWritten > 0 ? 1 : 0;
+			return deleted;
+		});
+	}
+
+	async importContacts(contacts: ContactInput[]) {
+		return this.ctx.storage.transactionSync(() => {
+			if (this.#closed()) throw new Error("Mailbox unavailable");
+			const counts = { imported: 0, duplicate: 0, full: 0 };
+			for (const contact of contacts) {
+				const { status } = writeContact(this.ctx.storage.sql, contact);
+				if (status === "saved") counts.imported++;
+				else if (status !== "missing") counts[status]++;
+			}
+			return counts;
+		});
+	}
+
+	async exportContacts(ids?: string[]) {
+		return contactExport(this.ctx.storage.sql, ids);
+	}
+
+	async recipientSuggestions(query: string) {
+		return suggestRecipients(this.ctx.storage.sql, query);
+	}
+
+	#closed() {
+		return [...this.ctx.storage.sql.exec("SELECT closed FROM mailbox_lifecycle")].length > 0;
+	}
+
+	async registerMailbox(mailboxId: string, settings: string) {
+		const task = this.#mailboxChange.catch(() => {}).then(async () => {
+			const saved = await this.env.BUCKET.put(`mailboxes/${mailboxId}.json`, settings, { onlyIf: { etagDoesNotMatch: "*" } });
+			if (!saved) return false;
+			this.ctx.storage.sql.exec("DELETE FROM mailbox_lifecycle");
+			return true;
+		});
+		this.#mailboxChange = task;
+		return task;
+	}
+
+	async removeMailbox(mailboxId: string) {
+		const task = this.#mailboxChange.catch(() => {}).then(async () => {
+			await this.#armCleanup();
+			const deleted = this.ctx.storage.transactionSync(() => {
+				if ([...this.ctx.storage.sql.exec("SELECT 1 FROM send_attempts WHERE active = 1 AND started_at > ? LIMIT 1", Date.now() - 10 * 60_000)].length) return false;
+				this.ctx.storage.sql.exec("INSERT OR IGNORE INTO mailbox_lifecycle VALUES (1)");
+				this.ctx.storage.sql.exec(`INSERT INTO object_cleanup
+					SELECT 'attachments/' || email_id || '/' || id || '/' || filename, 0 FROM attachments WHERE 1
+					ON CONFLICT(key) DO UPDATE SET due = 0`);
+				this.ctx.storage.sql.exec(`INSERT INTO object_cleanup
+					SELECT 'messages/' || id || '/original.eml', 0 FROM emails WHERE has_original = 1
+					ON CONFLICT(key) DO UPDATE SET due = 0`);
+				this.ctx.storage.sql.exec(`INSERT INTO object_cleanup
+					SELECT 'messages/' || id || '/body', 0 FROM emails WHERE external_body = 1
+					ON CONFLICT(key) DO UPDATE SET due = 0`);
+				this.ctx.storage.sql.exec("DELETE FROM emails");
+				this.ctx.storage.sql.exec("DELETE FROM contacts");
+				this.ctx.storage.sql.exec("DELETE FROM folders WHERE is_deletable = 1");
+				return true;
+			});
+			if (!deleted) return false;
+			await this.env.BUCKET.delete(`mailboxes/${mailboxId}.json`);
+			return true;
+		});
+		this.#mailboxChange = task;
+		return task;
+	}
+
+	async queueObjectCleanup(keys: string[]) {
+		await this.#armCleanup();
+		this.#queueObjects(keys);
+	}
+
+	async stageObjects(keys: string[]) {
+		const due = Date.now() + 15 * 60_000;
+		await this.#armCleanup(due);
+		this.#queueObjects(keys, due);
+	}
+
+	async #armCleanup(due = Date.now() + 500) {
+		const current = await this.ctx.storage.getAlarm();
+		if (current === null || due < current) {
+			await this.ctx.storage.setAlarm(due);
+		}
+	}
+
+	#queueObjects(keys: string[], due = 0) {
+		for (const key of keys) this.ctx.storage.sql.exec("INSERT INTO object_cleanup VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET due = MIN(due, excluded.due)", key, due);
+	}
+
+	async alarm() {
+		const rows = [...this.ctx.storage.sql.exec<{ key: string }>("SELECT key FROM object_cleanup WHERE due <= ? LIMIT 500", Date.now())];
+		try {
+			if (rows.length) {
+				const keys = rows.map(({ key }) => key).filter((key) => !this.#isLiveObject(key));
+				if (keys.length) await this.env.BUCKET.delete(keys);
+				for (const { key } of rows) this.ctx.storage.sql.exec("DELETE FROM object_cleanup WHERE key = ?", key);
+			}
+		} finally {
+			const next = this.ctx.storage.sql.exec<{ due: number | null }>("SELECT MIN(due) AS due FROM object_cleanup").one().due;
+			if (next !== null) await this.#armCleanup(Math.max(next, Date.now() + 2_000));
+		}
+	}
+
+	#isLiveObject(key: string) {
+		const [prefix, id, child] = key.split("/");
+		if (prefix === "attachments") {
+			const att = this.db.select().from(schema.attachments).where(eq(schema.attachments.id, child)).get();
+			return att && attachmentKey(att) === key;
+		}
+		const email = this.db.select({ has_original: schema.emails.has_original, external_body: schema.emails.external_body })
+			.from(schema.emails).where(eq(schema.emails.id, id)).get();
+		return child === "original.eml" ? email?.has_original === 1 : email?.external_body === 1;
+	}
+
+	async hasIngested(key: string) {
+		return Boolean(this.db.select({ id: schema.emails.id }).from(schema.emails).where(eq(schema.emails.ingest_key, key)).get());
+	}
+
+	async hasOriginal(id: string) {
+		return Boolean(this.db.select({ present: schema.emails.has_original })
+			.from(schema.emails).where(eq(schema.emails.id, id)).get()?.present);
+	}
+
+	async applyBulk(selection: { ids: string[]; folder?: string; threaded: boolean; action: "read" | "unread" | "star" | "unstar" | "move" | "delete"; folderId?: string }) {
+		const { ids, folder, threaded, action, folderId } = selection;
+		await this.#armCleanup();
+		return this.ctx.storage.transactionSync(() => {
+			if (action === "move" && (!folderId || !this.db.select({ id: schema.folders.id }).from(schema.folders).where(eq(schema.folders.id, folderId)).get())) return null;
+			const placeholders = ids.map((_, i) => `?${i + 2}`).join(", ");
+			const rows = [...this.ctx.storage.sql.exec<{ id: string; folder_id: string }>(
+				`WITH visible AS (
+					SELECT id, folder_id, CASE
+						WHEN folder_id = 'draft' AND ?1 = 'draft' THEN COALESCE(in_reply_to, id)
+						WHEN thread_id IS NOT NULL THEN thread_id
+						ELSE MIN(COALESCE(thread_id, id)) OVER (PARTITION BY ${NORMALIZED_SUBJECT_SQL})
+					END AS conversation_id
+					FROM emails WHERE ?1 IS NULL OR ${FOLDER_FILTER_SQL}
+				)
+				SELECT id, folder_id FROM visible WHERE ${threaded && folder ? `conversation_id IN (SELECT conversation_id FROM visible WHERE id IN (${placeholders}))` : `id IN (${placeholders})`}`,
+				folder ?? null, ...ids,
+			)];
+			for (const row of rows) {
+				if ((action === "delete" || action === "move") && this.#sendingDraft(row.id)) return "busy" as const;
+			}
+			for (const row of rows) {
+				if (action === "delete" && (row.folder_id === Folders.TRASH || row.folder_id === Folders.DRAFT)) {
+					this.#deleteEmail(row.id);
+					continue;
+				}
+				const flags = action === "read" || action === "unread" ? { read: Number(action === "read") }
+					: action === "star" || action === "unstar" ? { starred: Number(action === "star") }
+					: { folder_id: action === "move" ? folderId : Folders.TRASH };
+				this.db.update(schema.emails).set(flags).where(eq(schema.emails.id, row.id)).run();
+			}
+			return rows.length;
+		});
+	}
+
+	async findReferencedThread(ids: string[]) {
+		for (const id of ids) {
+			const row = this.db.select({ id: schema.emails.id, thread: schema.emails.thread_id })
+				.from(schema.emails).where(or(eq(schema.emails.message_id, id), eq(schema.emails.id, id))).get();
+			if (row) return row.thread || row.id;
+		}
+		return null;
+	}
+
+	async reserveSend(id: string, draftId: string | null, revision?: number) {
+		return this.ctx.storage.transactionSync(() => {
+			if (this.#closed()) return { status: "conflict" as const };
+			const prior = [...this.ctx.storage.sql.exec<{ sent_id: string | null }>(
+				"SELECT sent_id FROM send_attempts WHERE id = ? OR draft_id = ? LIMIT 1", id, draftId,
+			)][0];
+			if (prior) return prior.sent_id ? { status: "sent" as const, id: prior.sent_id } : { status: "uncertain" as const };
+			if (draftId) {
+				const draft = this.#draftState(draftId);
+				if (draft?.folder_id !== Folders.DRAFT || (revision !== undefined && draft.draft_revision !== revision)) return { status: "conflict" as const };
+			}
+			const limit = this.#sendRateLimit();
+			if (limit) return { status: "limited" as const, error: limit };
+			this.ctx.storage.sql.exec("INSERT INTO send_attempts (id, draft_id, started_at) VALUES (?, ?, ?)", id, draftId, Date.now());
+			return { status: "ready" as const };
+		});
+	}
+
+	async rejectSend(id: string, keys: string[]) {
+		await this.#armCleanup();
+		this.ctx.storage.transactionSync(() => {
+			this.#queueObjects(keys);
+			this.ctx.storage.sql.exec("DELETE FROM send_attempts WHERE id = ? AND sent_id IS NULL", id);
+		});
+	}
+
+	async stopSend(id: string) {
+		this.ctx.storage.sql.exec("UPDATE send_attempts SET active = 0 WHERE id = ?", id);
+	}
+
+	async completeSend(requestId: string, draftId: string | null, revision: number | undefined, email: EmailData, attachments: AttachmentData[]) {
+		await this.#armCleanup();
+		this.ctx.storage.transactionSync(() => {
+			this.#insertEmail(Folders.SENT, email, attachments);
+			const draft = draftId ? this.#draftState(draftId) : undefined;
+			if (draftId && draft?.folder_id === Folders.DRAFT && (revision === undefined || draft.draft_revision === revision)) this.#deleteEmail(draftId);
+			this.ctx.storage.sql.exec("UPDATE send_attempts SET sent_id = ?, active = 0 WHERE id = ?", email.id, requestId);
+		});
+	}
+
+	#draftState(id: string) {
+		return this.db.select({ folder_id: schema.emails.folder_id, draft_revision: schema.emails.draft_revision, draft_write_id: schema.emails.draft_write_id })
+			.from(schema.emails).where(eq(schema.emails.id, id)).get();
+	}
+
+	#sendingDraft(id: string) {
+		return [...this.ctx.storage.sql.exec("SELECT 1 FROM send_attempts WHERE draft_id = ? AND active = 1 AND started_at > ?", id, Date.now() - 10 * 60_000)].length > 0;
+	}
+
+	async saveDraft(email: EmailData, attachments: AttachmentData[] | undefined, expected: number | undefined, writeId?: string) {
+		await this.#armCleanup();
+		return this.ctx.storage.transactionSync(() => {
+			const current = this.#draftState(email.id);
+			if (this.#closed()) return null;
+			if (writeId && current?.folder_id === Folders.DRAFT && current.draft_write_id === writeId) {
+				return { revision: current.draft_revision, replayed: true };
+			}
+			if ((current && current.folder_id !== Folders.DRAFT)
+				|| this.#sendingDraft(email.id)
+				|| (expected !== undefined && expected !== (current?.draft_revision ?? 0))
+				|| (!current && [...this.ctx.storage.sql.exec("SELECT 1 FROM send_attempts WHERE draft_id = ? LIMIT 1", email.id)].length)) return null;
+			const revision = (current?.draft_revision ?? 0) + 1;
+			if (!current) {
+				this.#insertEmail(Folders.DRAFT, email, attachments ?? []);
+			} else {
+				this.db.update(schema.emails).set({
+					subject: email.subject, recipient: email.recipient, cc: email.cc ?? null, bcc: email.bcc ?? null,
+					date: email.date, body: email.body, in_reply_to: email.in_reply_to ?? null,
+					thread_id: email.thread_id, compose_mode: email.compose_mode,
+					email_references: email.email_references ?? null,
+				}).where(eq(schema.emails.id, email.id)).run();
+				if (attachments) {
+					this.#queueObjects(this.#attachments(email.id).map(attachmentKey));
+					this.db.delete(schema.attachments).where(eq(schema.attachments.email_id, email.id)).run();
+					if (attachments.length) this.db.insert(schema.attachments).values(attachments).run();
+				}
+			}
+			this.db.update(schema.emails).set({ draft_revision: revision, draft_write_id: writeId ?? null }).where(eq(schema.emails.id, email.id)).run();
+			return { revision, replayed: false };
+		});
 	}
 
 	// ── Email CRUD (Drizzle) ───────────────────────────────────────
@@ -210,6 +518,31 @@ export class MailboxDO extends DurableObject<Env> {
 
 	// ── Threaded queries (raw SQL — too complex for Drizzle's builder) ──
 
+	async mailActivity() {
+		return this.ctx.storage.sql.exec<{ revision: number; received: number; unread: number }>(`
+			SELECT revision, received,
+				(SELECT COUNT(*) FROM emails WHERE folder_id = 'inbox' AND read = 0) AS unread
+			FROM mailbox_activity WHERE id = 1
+		`).one();
+	}
+
+	async mailArrivals(after: number, through: number, preview: boolean) {
+		return this.ctx.storage.sql.exec<{ id: string; subject?: string; snippet?: string }>(`
+			SELECT e.id ${preview ? ", SUBSTR(e.subject, 1, 160) AS subject, SUBSTR(e.body, 1, 300) AS snippet" : ""}
+			FROM mail_arrivals a JOIN emails e ON e.id = a.email_id
+			WHERE a.seq > ? AND a.seq <= ? AND e.folder_id = 'inbox' AND e.read = 0
+			ORDER BY a.seq DESC LIMIT 25
+		`, after, through).toArray();
+	}
+
+	async inboxSlice(window: MailWindow, limit: number): Promise<{ emails: MailListRow[]; unread: number }> {
+	const emails = await this.getThreadedEmails({ folder: Folders.INBOX, limit, window });
+	const unread = this.ctx.storage.sql.exec<{ total: number }>(
+		"SELECT COUNT(*) AS total FROM emails WHERE folder_id = 'inbox' AND read = 0",
+	).one().total;
+	return { emails, unread };
+}
+
 	async getThreadedEmails(options: GetEmailsOptions = {}) {
 		const {
 			folder,
@@ -243,7 +576,7 @@ export class MailboxDO extends DurableObject<Env> {
 					SELECT *,
 						COALESCE(in_reply_to, id) as draft_group_key
 					FROM emails
-					WHERE folder_id = (SELECT id FROM folders WHERE name = ?1 OR id = ?1 LIMIT 1)
+					WHERE ${FOLDER_FILTER_SQL}
 				),
 				draft_stats AS (
 					SELECT
@@ -289,29 +622,34 @@ export class MailboxDO extends DurableObject<Env> {
 		}
 
 		// Non-draft folders: full threading logic
+		const params: (string | number | null)[] = [folder, limit, offset];
+		const clock = "COALESCE(julianday(lif.date), 0)";
+		const bounds = options.window ? windowSql(clock, "lif.id", params, options.window) : "1";
+		const folderSnapshot = options.window ? "AND COALESCE(julianday(date), 0) <= ?4" : "";
+		const order = options.window ? clock : "lif.date";
 		const result = this.ctx.storage.sql.exec(
 			`WITH
 			folder_emails AS (
-				SELECT *,
+				SELECT id, subject, sender, recipient, date, read, starred, thread_id, folder_id, in_reply_to,
+					email_references, SUBSTR(body, 1, 300) AS snippet,
 					COALESCE(thread_id, id) as raw_thread_id,
 					${NORMALIZED_SUBJECT_SQL} as normalized_subject
 				FROM emails
-				WHERE folder_id = (SELECT id FROM folders WHERE name = ?1 OR id = ?1 LIMIT 1)
+				WHERE ${FOLDER_FILTER_SQL} ${folderSnapshot}
 			),
 			thread_to_conversation AS (
 				SELECT
 					raw_thread_id,
-					normalized_subject,
 					CASE
-						WHEN thread_id IS NOT NULL THEN raw_thread_id
-						ELSE MIN(raw_thread_id) OVER (PARTITION BY normalized_subject)
+						WHEN MAX(thread_id) IS NOT NULL THEN raw_thread_id
+						ELSE MIN(raw_thread_id) OVER (PARTITION BY MIN(normalized_subject))
 					END as conversation_id
 				FROM folder_emails
-				GROUP BY raw_thread_id, normalized_subject, thread_id
+				GROUP BY raw_thread_id
 			),
 			all_emails_with_conversation AS (
 				SELECT
-					e.*,
+					e.id, e.thread_id, e.folder_id, e.read, e.sender, e.date, e.starred,
 					COALESCE(tc.conversation_id, COALESCE(e.thread_id, e.id)) as conversation_id
 				FROM emails e
 				LEFT JOIN thread_to_conversation tc
@@ -328,7 +666,7 @@ export class MailboxDO extends DurableObject<Env> {
 				FROM all_emails_with_conversation
 				WHERE conversation_id IN (
 					SELECT DISTINCT conversation_id FROM all_emails_with_conversation
-					WHERE folder_id = (SELECT id FROM folders WHERE name = ?1 OR id = ?1 LIMIT 1)
+					WHERE ${FOLDER_FILTER_SQL}
 				)
 				GROUP BY conversation_id
 			),
@@ -345,7 +683,7 @@ export class MailboxDO extends DurableObject<Env> {
 					COALESCE(tc.conversation_id, fe.raw_thread_id) as conversation_id,
 					ROW_NUMBER() OVER (
 						PARTITION BY COALESCE(tc.conversation_id, fe.raw_thread_id)
-						ORDER BY fe.date DESC
+						ORDER BY ${options.window ? "COALESCE(julianday(fe.date), 0)" : "fe.date"} DESC, fe.id DESC
 					) as rn
 				FROM folder_emails fe
 				LEFT JOIN thread_to_conversation tc
@@ -353,9 +691,10 @@ export class MailboxDO extends DurableObject<Env> {
 			)
 			SELECT
 				lif.id, lif.subject, lif.sender, lif.recipient, lif.date,
+				${options.window ? clock + " AS sort_time," : ""}
 				lif.read, lif.starred, lif.thread_id, lif.folder_id,
 				lif.in_reply_to, lif.email_references,
-				SUBSTR(lif.body, 1, 300) as snippet,
+				lif.snippet,
 				cs.thread_count, cs.thread_unread_count, cs.participants,
 				CASE WHEN lmc.folder_id != (SELECT id FROM folders WHERE name = 'sent' LIMIT 1)
 					AND lmc.folder_id != (SELECT id FROM folders WHERE name = 'draft' LIMIT 1)
@@ -366,10 +705,10 @@ export class MailboxDO extends DurableObject<Env> {
 			JOIN conversation_stats cs ON lif.conversation_id = cs.conversation_id
 			LEFT JOIN latest_message_per_conversation lmc
 				ON lmc.conversation_id = lif.conversation_id AND lmc.rn = 1
-			WHERE lif.rn = 1
-			ORDER BY lif.date DESC
+			WHERE lif.rn = 1 AND ${bounds}
+			ORDER BY ${order} DESC, lif.id DESC
 			LIMIT ?2 OFFSET ?3`,
-			folder, limit, offset
+			...params
 		);
 
 		const rows = [...result];
@@ -397,7 +736,7 @@ export class MailboxDO extends DurableObject<Env> {
 				...this.ctx.storage.sql.exec(
 					`SELECT COUNT(DISTINCT COALESCE(in_reply_to, id)) as total
 					 FROM emails
-					 WHERE folder_id = (SELECT id FROM folders WHERE name = ?1 OR id = ?1 LIMIT 1)`,
+					 WHERE ${FOLDER_FILTER_SQL}`,
 					folder,
 				),
 			][0] as { total: number } | undefined;
@@ -413,18 +752,18 @@ export class MailboxDO extends DurableObject<Env> {
 						thread_id,
 					${NORMALIZED_SUBJECT_SQL} as normalized_subject
 					FROM emails
-					WHERE folder_id = (SELECT id FROM folders WHERE name = ?1 OR id = ?1 LIMIT 1)
+					WHERE ${FOLDER_FILTER_SQL}
 				),
 				thread_to_conversation AS (
 					SELECT
 						raw_thread_id,
 						CASE
-							WHEN thread_id IS NOT NULL THEN raw_thread_id
-							WHEN normalized_subject != '' THEN MIN(raw_thread_id) OVER (PARTITION BY normalized_subject)
+							WHEN MAX(thread_id) IS NOT NULL THEN raw_thread_id
+							WHEN normalized_subject != '' THEN MIN(raw_thread_id) OVER (PARTITION BY MIN(normalized_subject))
 							ELSE raw_thread_id
 						END as conversation_id
 					FROM folder_emails
-					GROUP BY raw_thread_id, normalized_subject, thread_id
+					GROUP BY raw_thread_id
 				)
 				SELECT COUNT(DISTINCT conversation_id) as total
 				FROM thread_to_conversation`,
@@ -445,18 +784,20 @@ export class MailboxDO extends DurableObject<Env> {
 
 		if (!email) return null;
 
-		const emailAttachments = this.db
-			.select()
-			.from(schema.attachments)
-			.where(eq(schema.attachments.email_id, id))
-			.all();
+		const emailAttachments = this.#attachments(id);
 
 		return {
 			...email,
+			body: email.external_body ? await this.#loadBody(id, email.body) : email.body,
 			read: !!email.read,
 			starred: !!email.starred,
 			attachments: emailAttachments,
 		};
+	}
+
+	async #loadBody(id: string, fallback: string | null) {
+		const stored = await this.env.BUCKET.get(bodyKey(id));
+		return stored ? stored.text() : fallback;
 	}
 
 	/**
@@ -535,29 +876,24 @@ export class MailboxDO extends DurableObject<Env> {
 	}
 
 	async deleteEmail(id: string) {
-		const email = this.db
-			.select({ id: schema.emails.id })
-			.from(schema.emails)
-			.where(eq(schema.emails.id, id))
-			.get();
+		await this.#armCleanup();
+		return this.ctx.storage.transactionSync(() => this.#sendingDraft(id) ? false : this.#deleteEmail(id));
+	}
 
-		if (!email) return null;
+	#attachments(id: string) {
+		return this.db.select().from(schema.attachments).where(eq(schema.attachments.email_id, id)).all();
+	}
 
-		const emailAttachments = this.db
-			.select({
-				id: schema.attachments.id,
-				filename: schema.attachments.filename,
-			})
-			.from(schema.attachments)
-			.where(eq(schema.attachments.email_id, id))
-			.all();
-
-		this.db
-			.delete(schema.emails)
-			.where(eq(schema.emails.id, id))
-			.run();
-
-		return emailAttachments;
+	#deleteEmail(id: string) {
+		const email = this.db.select({ has_original: schema.emails.has_original, external_body: schema.emails.external_body })
+			.from(schema.emails).where(eq(schema.emails.id, id)).get();
+		if (!email) return false;
+		const keys = this.#attachments(id).map(attachmentKey);
+		if (email.has_original) keys.push(mimeKey(id));
+		if (email.external_body) keys.push(bodyKey(id));
+		this.#queueObjects(keys);
+		this.db.delete(schema.emails).where(eq(schema.emails.id, id)).run();
+		return true;
 	}
 
 	async getAttachment(id: string) {
@@ -623,12 +959,14 @@ export class MailboxDO extends DurableObject<Env> {
 			return false;
 		}
 
-		this.db
-			.delete(schema.folders)
-			.where(eq(schema.folders.id, id))
-			.run();
-
-		return true;
+		await this.#armCleanup();
+		return this.ctx.storage.transactionSync(() => {
+			const rows = this.db.select({ id: schema.emails.id }).from(schema.emails).where(eq(schema.emails.folder_id, id)).all();
+			if (rows.some((email) => this.#sendingDraft(email.id))) return false;
+			for (const email of rows) this.#deleteEmail(email.id);
+			this.db.delete(schema.folders).where(eq(schema.folders.id, id)).run();
+			return true;
+		});
 	}
 
 	async moveEmail(id: string, folderId: string) {
@@ -638,7 +976,7 @@ export class MailboxDO extends DurableObject<Env> {
 			.where(eq(schema.folders.id, folderId))
 			.get();
 
-		if (!folder) return false;
+		if (!folder || this.#sendingDraft(id)) return false;
 
 		this.db
 			.update(schema.emails)
@@ -694,16 +1032,21 @@ export class MailboxDO extends DurableObject<Env> {
 		return { conditions, params };
 	}
 
-	async searchEmails(options: SearchFilterOptions & { page?: number; limit?: number }) {
+	async searchEmails(options: SearchFilterOptions & { page?: number; limit?: number; window?: MailWindow }): Promise<MailListRow[]> {
 		const { page = 1, limit: rawLimit = 25 } = options;
 		const limit = Math.min(Math.max(rawLimit, 1), 100);
-		const { conditions, params } = this.#buildSearchConditions(options, "e");
+		const { conditions, params: values } = this.#buildSearchConditions(options, "e");
+		const params: (string | number | null)[] = values;
+		const clock = "COALESCE(julianday(e.date), 0)";
+		if (options.window) conditions.push(windowSql(clock, "e.id", params, options.window));
+		const order = options.window ? clock : "e.date";
 
 		const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
 		const offset = (page - 1) * limit;
 
 		const query = `
-			SELECT e.id, e.subject, e.sender, e.recipient, e.cc, e.bcc, e.date,
+			SELECT e.id, e.subject, e.sender, e.recipient, e.cc, e.date,
+				${options.window ? clock + " AS sort_time," : ""}
 				e.read, e.starred, e.in_reply_to, e.email_references,
 				e.thread_id, e.folder_id,
 				SUBSTR(e.body, 1, 300) as snippet,
@@ -711,7 +1054,7 @@ export class MailboxDO extends DurableObject<Env> {
 			FROM emails e
 			LEFT JOIN folders f ON e.folder_id = f.id
 			${where}
-			ORDER BY e.date DESC LIMIT ?${params.length + 1} OFFSET ?${params.length + 2}`;
+			ORDER BY ${order} DESC, e.id DESC LIMIT ?${params.length + 1} OFFSET ?${params.length + 2}`;
 		params.push(limit, offset);
 
 		const result = this.ctx.storage.sql.exec(query, ...params);
@@ -790,12 +1133,9 @@ export class MailboxDO extends DurableObject<Env> {
 	 * Limits: 20 emails per hour, 100 per day per mailbox.
 	 * Returns null if under limit, or an error message string if exceeded.
 	 */
-	async checkSendRateLimit(): Promise<string | null> {
+	#sendRateLimit(): string | null {
 		const hourRow = [...this.ctx.storage.sql.exec(
-			`SELECT COUNT(*) as cnt FROM emails
-			 WHERE folder_id = ?1
-			   AND date >= datetime('now', '-1 hour')`,
-			Folders.SENT,
+			`SELECT COUNT(*) as cnt FROM send_attempts WHERE started_at >= ?`, Date.now() - 3_600_000,
 		)][0] as { cnt: number } | undefined;
 
 		if ((hourRow?.cnt ?? 0) >= 20) {
@@ -803,10 +1143,7 @@ export class MailboxDO extends DurableObject<Env> {
 		}
 
 		const dayRow = [...this.ctx.storage.sql.exec(
-			`SELECT COUNT(*) as cnt FROM emails
-			 WHERE folder_id = ?1
-			   AND date >= datetime('now', '-1 day')`,
-			Folders.SENT,
+			`SELECT COUNT(*) as cnt FROM send_attempts WHERE started_at >= ?`, Date.now() - 86_400_000,
 		)][0] as { cnt: number } | undefined;
 
 		if ((dayRow?.cnt ?? 0) >= 100) {
@@ -823,6 +1160,15 @@ export class MailboxDO extends DurableObject<Env> {
 		email: EmailData,
 		attachments: AttachmentData[],
 	) {
+		return this.ctx.storage.transactionSync(() => {
+			if (this.#closed()) throw new Error("Mailbox is being removed");
+			if (email.ingest_key && this.db.select({ id: schema.emails.id }).from(schema.emails).where(eq(schema.emails.ingest_key, email.ingest_key)).get()) return false;
+			this.#insertEmail(folder, email, attachments);
+			return true;
+		});
+	}
+
+	#insertEmail(folder: string, email: EmailData, attachments: AttachmentData[]) {
 		// Resolve folder name or ID to the actual folder ID.
 		const folderRow = this.db
 			.select({ id: schema.folders.id })
@@ -862,6 +1208,10 @@ export class MailboxDO extends DurableObject<Env> {
 				thread_id: email.thread_id ?? null,
 				message_id: email.message_id ?? null,
 				raw_headers: email.raw_headers ?? null,
+				has_original: email.has_original ?? 0,
+				external_body: email.external_body ?? 0,
+				ingest_key: email.ingest_key ?? null,
+				compose_mode: email.compose_mode ?? null,
 			})
 			.run();
 

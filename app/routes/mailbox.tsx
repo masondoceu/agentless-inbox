@@ -2,25 +2,40 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-import { useEffect, useRef } from "react";
-import { Outlet, useParams } from "react-router";
+import { useEffect, useRef, type ReactNode } from "react";
+import { Outlet, useLocation, useParams } from "react-router";
 import ComposeEmail from "~/components/ComposeEmail";
 import Header from "~/components/Header";
 import Sidebar from "~/components/Sidebar";
 import { useMailbox } from "~/queries/mailboxes";
 import { useUIStore } from "~/hooks/useUIStore";
+import { recoverDraft } from "~/lib/compose-drafts";
 
 export default function MailboxRoute() {
 	const { mailboxId } = useParams<{ mailboxId: string }>();
+	const { pathname } = useLocation();
 	// Prefetch mailbox data for child components
 	useMailbox(mailboxId);
 	const prevMailboxIdRef = useRef<string | undefined>(undefined);
 	const {
-		isSidebarOpen,
 		closeSidebar,
 		closePanel,
 		closeComposeModal,
+		composeKey,
+		isComposeModalOpen,
 	} = useUIStore();
+	const recoveredMailbox = useRef<string | undefined>(undefined);
+	useEffect(() => {
+		if (!mailboxId || !pathname.includes("/emails/") || recoveredMailbox.current === mailboxId) return;
+		let cancelled = false;
+		void recoverDraft(mailboxId).then((recovered) => {
+			if (cancelled) return;
+			recoveredMailbox.current = mailboxId;
+			const state = useUIStore.getState();
+			if (recovered && !state.isComposing && !state.isComposeModalOpen) state.startCompose({ mode: recovered.mode, recovered });
+		}).catch(() => {});
+		return () => { cancelled = true; };
+	}, [mailboxId, pathname]);
 
 	useEffect(() => {
 		if (
@@ -35,6 +50,14 @@ export default function MailboxRoute() {
 
 		prevMailboxIdRef.current = mailboxId;
 	}, [mailboxId, closeComposeModal, closePanel, closeSidebar]);
+
+	return <MailboxLayout modal={isComposeModalOpen && <ComposeEmail key={composeKey} />}><Outlet /></MailboxLayout>;
+}
+
+export function MailboxLayout({ children, aggregate, onCompose, modal }: {
+	children: ReactNode; aggregate?: boolean; onCompose?: () => void; modal?: ReactNode;
+}) {
+	const { isSidebarOpen, closeSidebar } = useUIStore();
 
 	return (
 		<div className="flex h-screen overflow-hidden">
@@ -56,18 +79,18 @@ export default function MailboxRoute() {
 					isSidebarOpen ? "translate-x-0" : "-translate-x-full"
 				}`}
 			>
-				<Sidebar />
+				<Sidebar onCompose={onCompose} />
 			</div>
 
 			{/* Main content */}
 			<div className="flex-1 flex flex-col min-w-0 bg-kumo-base">
-				<Header />
+				<Header aggregate={aggregate} />
 				<main className="flex-1 overflow-hidden">
-					<Outlet />
+					{children}
 				</main>
 			</div>
 
-			<ComposeEmail />
+			{modal}
 		</div>
 	);
 }

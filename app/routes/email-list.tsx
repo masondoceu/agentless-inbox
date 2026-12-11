@@ -2,7 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-import { Button, Pagination, Tooltip } from "@cloudflare/kumo";
+import { Button, Pagination, Tooltip, useKumoToastManager } from "@cloudflare/kumo";
 import {
 	ArchiveIcon,
 	ArrowBendUpLeftIcon,
@@ -18,9 +18,10 @@ import {
 } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useParams } from "react-router";
-import { Folders } from "shared/folders";
+import { useParams, useSearchParams } from "react-router";
+import { Folders, getFolderDisplayName } from "shared/folders";
 import { formatListDate } from "shared/dates";
+import { SelectionBar, SelectionCheckbox, useMessageSelection } from "~/components/MessageSelection";
 import MailboxSplitView from "~/components/MailboxSplitView";
 import { getSnippetText } from "~/lib/utils";
 import {
@@ -29,9 +30,12 @@ import {
 	useMarkThreadRead,
 	useUpdateEmail,
 } from "~/queries/emails";
+import api from "~/services/api";
+import { MAX_MIME_BYTES } from "shared/mail-limits";
 import { useFolders } from "~/queries/folders";
 import { queryKeys } from "~/queries/keys";
 import { useUIStore } from "~/hooks/useUIStore";
+import { useMessageNavigation } from "~/hooks/useMailShortcuts";
 import type { Email } from "~/types";
 
 const PAGE_SIZE = 25;
@@ -153,6 +157,10 @@ export default function EmailListRoute() {
 		startCompose,
 	} = useUIStore();
 	const [page, setPage] = useState(1);
+	const [searchParams, setSearchParams] = useSearchParams();
+	const messageLink = searchParams.get("message");
+	const importInput = useRef<HTMLInputElement>(null);
+	const toast = useKumoToastManager();
 
 	const queryClient = useQueryClient();
 	const updateEmail = useUpdateEmail();
@@ -171,17 +179,18 @@ export default function EmailListRoute() {
 	const {
 		data: emailData,
 		isFetching: isRefreshing,
-	} = useEmails(mailboxId, params, { refetchInterval: 30_000 });
+	} = useEmails(mailboxId, params);
 
 	const emails = emailData?.emails ?? [];
 	const totalCount = emailData?.totalCount ?? 0;
 
 	const { data: folders = [] } = useFolders(mailboxId);
+	const selection = useMessageSelection(mailboxId, emails, folders, String(page), folder);
 
 	const folderName = useMemo(() => {
 		const found = folders.find((f) => f.id === folder);
 		if (found) return found.name;
-		return folder ? folder.charAt(0).toUpperCase() + folder.slice(1) : "Inbox";
+		return folder ? getFolderDisplayName(folder) : "Inbox";
 	}, [folders, folder]);
 
 	const isPanelOpen = selectedEmailId !== null || isComposing;
@@ -198,6 +207,23 @@ export default function EmailListRoute() {
 			setPage(1);
 		}
 	}, [mailboxId, folder, closePanel]);
+
+	const importMessage = async (file?: File) => {
+		if (!mailboxId || !file) return;
+		if (!/\.eml$/i.test(file.name) || !file.size || file.size > MAX_MIME_BYTES) {
+			toast.add({ title: "Select an .eml file up to 25 MiB.", variant: "error" });
+			return;
+		}
+		try {
+			await api.importEmail(mailboxId, file);
+			void queryClient.invalidateQueries({ queryKey: queryKeys.activity });
+			await queryClient.invalidateQueries({ queryKey: ["emails", mailboxId] });
+			await queryClient.invalidateQueries({ queryKey: queryKeys.folders.list(mailboxId) });
+			toast.add({ title: "Message imported" });
+		} catch (error) {
+			toast.add({ title: error instanceof Error ? error.message : "Could not import message.", variant: "error" });
+		}
+	};
 
 	const toggleStar = (e: React.MouseEvent, email: Email) => {
 		e.preventDefault();
@@ -223,6 +249,7 @@ export default function EmailListRoute() {
 
 	const handleRefresh = () => {
 		if (mailboxId) {
+			queryClient.invalidateQueries({ queryKey: queryKeys.activity }, { cancelRefetch: false });
 			queryClient.invalidateQueries({ queryKey: ["emails", mailboxId] });
 			queryClient.invalidateQueries({
 				queryKey: queryKeys.folders.list(mailboxId),
@@ -256,6 +283,16 @@ export default function EmailListRoute() {
 		}
 	};
 
+	useMessageNavigation(emails, selectedEmailId, (email) => email.id, handleRowClick, selection.selectRow);
+
+	useEffect(() => {
+		if (!mailboxId || !messageLink || !/^[A-Za-z0-9_-]{1,128}$/.test(messageLink) || isComposing) return;
+		selectEmail(messageLink);
+		const params = new URLSearchParams(searchParams);
+		params.delete("message");
+		setSearchParams(params, { replace: true });
+	}, [isComposing, mailboxId, messageLink, searchParams, selectEmail, setSearchParams]);
+
 	const formatParticipants = (email: Email): string => {
 		if (email.participants) {
 			const names = email.participants
@@ -278,7 +315,12 @@ export default function EmailListRoute() {
 					<h1 className="text-lg font-semibold text-kumo-default">
 						{folderName}
 					</h1>
+					<input type="file" hidden ref={importInput} accept=".eml,message/rfc822" onChange={(event) => {
+						void importMessage(event.target.files?.[0]);
+						event.target.value = "";
+					}} />
 					<div className="flex items-center gap-1">
+						{folder === Folders.INBOX && <Button size="sm" variant="ghost" onClick={() => importInput.current?.click()}>Import .eml</Button>}
 						{totalCount > 0 && (
 							<span className="text-sm text-kumo-subtle mr-2 hidden sm:inline">
 								{totalCount} conversation{totalCount !== 1 ? "s" : ""}
@@ -308,6 +350,8 @@ export default function EmailListRoute() {
 				</div>
 
 				{/* Email rows */}
+				<SelectionBar selection={selection} />
+
 				<div className="flex-1 overflow-y-auto">
 				{isRefreshing && emails.length === 0 ? (
 					<EmailListSkeleton />
@@ -320,6 +364,7 @@ export default function EmailListRoute() {
 									<div
 										key={email.id}
 										role="button"
+										data-mail-row={email.id}
 										tabIndex={0}
 										onClick={() => handleRowClick(email)}
 										onKeyDown={(e) => {
@@ -333,6 +378,7 @@ export default function EmailListRoute() {
 										} ${isSelected ? "bg-kumo-tint" : "hover:bg-kumo-tint"}`}
 									>
 										{/* Unread dot */}
+										<SelectionCheckbox selection={selection} email={email} />
 										<div className="w-2.5 shrink-0 flex justify-center">
 											{hasUnread(email) && (
 												<div className="h-2 w-2 rounded-full bg-kumo-brand" />
@@ -395,7 +441,7 @@ export default function EmailListRoute() {
 													{email.subject}
 												</span>
 											{snippet && (
-												<span className="text-kumo-subtle font-normal">
+												<span data-mail-snippet className="text-kumo-subtle font-normal">
 													{" "}&mdash; {snippet}
 												</span>
 											)}

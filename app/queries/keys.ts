@@ -4,6 +4,10 @@
 
 /** Centralised query key factories for cache invalidation. */
 export const queryKeys = {
+	activity: ["mail-activity"] as const,
+	contacts: (mailboxId: string, query: string, sort: string, page: number) => ["contacts", mailboxId, query, sort, page] as const,
+	recipients: (mailboxId: string, query: string) => ["recipients", mailboxId, query] as const,
+	inboxes: (view: "inbox" | "search", query: string, cursor?: string) => ["inboxes", view, query, cursor || ""] as const,
 	mailboxes: {
 		all: ["mailboxes"] as const,
 		detail: (id: string) => ["mailboxes", id] as const,

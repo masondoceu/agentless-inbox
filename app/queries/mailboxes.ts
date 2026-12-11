@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import api from "~/services/api";
 import type { Mailbox } from "~/types";
 import { queryKeys } from "./keys";
+import { refreshMailActivity } from "./activity";
 
 export function useMailboxes() {
 	return useQuery<Mailbox[]>({
@@ -30,7 +31,9 @@ export function useCreateMailbox() {
 		mutationFn: ({ email, name }: { email: string; name: string }) =>
 			api.createMailbox(email, name),
 		onSuccess: () => {
+			refreshMailActivity(qc);
 			qc.invalidateQueries({ queryKey: queryKeys.mailboxes.all });
+			qc.invalidateQueries({ queryKey: ["inboxes"] });
 		},
 	});
 }
@@ -54,8 +57,13 @@ export function useDeleteMailbox() {
 	const qc = useQueryClient();
 	return useMutation({
 		mutationFn: (mailboxId: string) => api.deleteMailbox(mailboxId),
-		onSuccess: () => {
+		onSuccess: (_result, mailboxId) => {
+			refreshMailActivity(qc);
 			qc.invalidateQueries({ queryKey: queryKeys.mailboxes.all });
+			qc.invalidateQueries({ queryKey: ["inboxes"] });
+			for (const family of ["contacts", "recipients", "emails", "search", "folders"]) {
+				qc.removeQueries({ queryKey: [family, mailboxId] });
+			}
 		},
 	});
 }

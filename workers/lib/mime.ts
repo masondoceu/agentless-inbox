@@ -1,0 +1,123 @@
+import PostalMime from "postal-mime";
+import { MAX_BODY_BYTES, MAX_MIME_BYTES } from "../../shared/mail-limits";
+import { Folders } from "../../shared/folders";
+import type { Env } from "../types";
+import { bodyKey, cleanStagedObjects, mimeKey, putAttachment, type StoredAttachment } from "./attachments";
+
+export async function readMime(stream: ReadableStream<Uint8Array> | null, size?: number) {
+	if (!stream || (size !== undefined && (!Number.isInteger(size) || size <= 0 || size > MAX_MIME_BYTES))) return null;
+	const chunks: Uint8Array[] = [];
+	const reader = stream.getReader();
+	let length = 0;
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			length += value.byteLength;
+			if (length > (size ?? MAX_MIME_BYTES)) {
+				await reader.cancel();
+				return null;
+			}
+			chunks.push(value);
+		}
+	} finally {
+		reader.releaseLock();
+	}
+	if (!length || (size !== undefined && length !== size)) return null;
+	const data = new Uint8Array(length);
+	let offset = 0;
+	for (const chunk of chunks) {
+		data.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	return data;
+}
+
+function originalHeaders(bytes: Uint8Array) {
+	const prefix = new TextDecoder().decode(bytes.subarray(0, 128 * 1024));
+	const boundary = /\r?\n\r?\n/.exec(prefix);
+	return boundary ? prefix.slice(0, boundary.index) : null;
+}
+
+export function hasMimeHeaders(bytes: Uint8Array) {
+	return /^[\w-]+:/m.test(originalHeaders(bytes) || "");
+}
+
+function messageIds(value?: string) {
+	return (value?.match(/<[^>]+>|[^<>\s]+/g) || []).map((id) => id.replace(/^<|>$/g, "")).filter((id) => id.length <= 998).slice(-50);
+}
+
+function addresses(items: { address?: string }[] | undefined) {
+	return items?.flatMap((item) => item.address ? [item.address.toLowerCase()] : []).join(", ").slice(0, 16_384) || "";
+}
+
+export async function ingestMime(bytes: Uint8Array<ArrayBuffer>, mailboxId: string, env: Env, envelope: string | null) {
+	const headers = originalHeaders(bytes);
+	const parsed = await new PostalMime({ maxNestingDepth: 20, maxHeadersSize: 128 * 1024 }).parse(bytes.buffer);
+	const stub = env.MAILBOX.get(env.MAILBOX.idFromName(mailboxId));
+	const hash = envelope ? await crypto.subtle.digest("SHA-256", bytes) : null;
+	const ingestKey = hash ? Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("") : null;
+	if (ingestKey && await stub.hasIngested(ingestKey)) return null;
+
+	const id = crypto.randomUUID();
+	const ids = messageIds(parsed.references);
+	const inReplyTo = messageIds(parsed.inReplyTo)[0] || null;
+	const references = [...(inReplyTo ? [inReplyTo] : []), ...[...ids].reverse()];
+	const subject = (parsed.subject || "").slice(0, 998);
+	const sender = (parsed.from?.address || "").toLowerCase().slice(0, 998);
+	const threadId = await stub.findReferencedThread(references)
+		|| (references.length ? ids[0] || inReplyTo : await stub.findThreadBySubject(subject, sender || undefined))
+		|| id;
+	const body = parsed.html || (parsed.text ? `<div>${parsed.text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\r?\n/g, "<br>")}</div>` : "");
+	const externalBody = body.length > MAX_BODY_BYTES / 4 && new TextEncoder().encode(body).length > MAX_BODY_BYTES;
+	const keys = [mimeKey(id)];
+	const attachments: StoredAttachment[] = [];
+	try {
+		if (externalBody) keys.push(bodyKey(id));
+		await stub.stageObjects(keys);
+		await env.BUCKET.put(keys[0], bytes);
+		if (externalBody) {
+			await env.BUCKET.put(bodyKey(id), body);
+		}
+		for (const att of parsed.attachments) {
+			const content = typeof att.content === "string" ? new TextEncoder().encode(att.content) : att.content;
+			attachments.push(await putAttachment(env.BUCKET, stub, keys, id, {
+				filename: att.filename || "untitled", mimetype: att.mimeType,
+				content_id: att.contentId || null, disposition: att.disposition || "attachment",
+			}, content));
+		}
+		const inserted = await stub.createEmail(Folders.INBOX, {
+			id, subject, sender, recipient: addresses(parsed.to) || envelope || mailboxId,
+			cc: addresses(parsed.cc) || null, bcc: addresses(parsed.bcc) || null,
+			date: new Date().toISOString(), body: externalBody ? body.slice(0, 300) : body,
+			in_reply_to: inReplyTo, email_references: ids.length ? JSON.stringify(ids) : null,
+			thread_id: threadId, message_id: messageIds(parsed.messageId)[0] || null,
+			raw_headers: headers, external_body: Number(externalBody), has_original: 1, ingest_key: ingestKey,
+		}, attachments);
+		if (inserted) return id;
+		await cleanStagedObjects(stub, keys);
+		return null;
+	} catch (error) {
+		await cleanStagedObjects(stub, keys);
+		throw error;
+	}
+}
+
+type InboundEvent = Pick<ForwardableEmailMessage, "to" | "raw" | "rawSize" | "setReject">;
+
+export async function receiveEmail(event: InboundEvent, env: Env) {
+	const envelope = event.to.trim().toLowerCase();
+	const addresses = (env.EMAIL_ADDRESSES as string[]).map((address) => address.toLowerCase());
+	const aliases: Record<string, string> = env.EMAIL_ALIASES ?? {};
+	const target = Object.hasOwn(aliases, envelope) ? aliases[envelope].toLowerCase() : envelope;
+	if (!target || (addresses.length && !addresses.includes(target)) || !(await env.BUCKET.head(`mailboxes/${target}.json`))) {
+		event.setReject("Mailbox unavailable");
+		return;
+	}
+	const bytes = await readMime(event.raw, event.rawSize);
+	if (!bytes) {
+		event.setReject("Invalid or oversized email");
+		return;
+	}
+	await ingestMime(bytes, target, env, envelope);
+}

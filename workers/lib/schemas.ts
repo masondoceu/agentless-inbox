@@ -3,6 +3,18 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 import { z } from "zod";
+import { MAX_ATTACHMENTS, MAX_BODY_BYTES, MAX_COMPOSE_BYTES } from "../../shared/mail-limits";
+
+export const boundedText = z.string().max(MAX_BODY_BYTES).refine((value) => new TextEncoder().encode(value).length <= MAX_BODY_BYTES);
+export const DraftIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+
+export const AttachmentSchema = z.object({
+	content: z.string().max(MAX_COMPOSE_BYTES).regex(/^[A-Za-z0-9+/]*={0,2}$/).refine((value) => value.length % 4 === 0),
+	filename: z.string().min(1).max(255),
+	type: z.string().max(127).regex(/^[\w.+-]+\/[\w.+-]+$/),
+	disposition: z.enum(["attachment", "inline"]),
+	contentId: z.string().max(998).regex(/^[^\r\n]*$/).optional(),
+});
 
 // ── TypeScript Interfaces ──────────────────────────────────────────
 
@@ -41,10 +53,11 @@ export interface AttachmentInfo {
 
 // ── Zod Schemas ────────────────────────────────────────────────────
 
-const RecipientFieldSchema = z.union([
-	z.string().email(),
-	z.array(z.string().email()).min(1),
+const AddressSchema = z.union([
+	z.string().max(254).email(),
+	z.object({ email: z.string().max(254).email(), name: z.string().max(200).regex(/^[^\r\n\0]*$/) }),
 ]);
+const RecipientFieldSchema = z.union([AddressSchema, z.array(AddressSchema).min(1).max(50)]);
 
 export const ErrorResponseSchema = z.object({
 	error: z.string(),
@@ -57,27 +70,20 @@ export const SendEmailRequestSchema = z
 		bcc: RecipientFieldSchema.optional(),
 		from: z.union([
 			z.string().email(),
-			z.object({ email: z.string().email(), name: z.string() }),
+			z.object({ email: z.string().email(), name: z.string().max(998).regex(/^[^\r\n]*$/) }),
 		]),
-		subject: z.string(),
-		html: z.string().optional(),
-		text: z.string().optional(),
-		attachments: z
-			.array(
-				z.object({
-					content: z.string(), // base64 encoded
-					filename: z.string(),
-					type: z.string(),
-					disposition: z.enum(["attachment", "inline"]),
-					contentId: z.string().optional(),
-				}),
-			)
-			.optional(),
-		in_reply_to: z.string().optional(),
-		references: z.array(z.string()).optional(),
-		thread_id: z.string().optional(),
+		subject: z.string().max(998).regex(/^[^\r\n]*$/),
+		html: boundedText.optional(),
+		text: boundedText.optional(),
+		attachments: z.array(AttachmentSchema).max(MAX_ATTACHMENTS).optional(),
+		in_reply_to: z.string().max(998).regex(/^[^\r\n<>]*$/).optional(),
+		references: z.array(z.string().max(998).regex(/^[^\r\n<>]*$/)).max(50).optional(),
+		thread_id: z.string().max(998).optional(),
+		request_id: z.string().min(1).max(128).optional(),
+		draft_id: DraftIdSchema.optional(),
+		draft_revision: z.number().int().nonnegative().optional(),
 	})
-	.refine((data) => data.html || data.text, {
+	.refine((data) => data.html || data.text || data.attachments?.length || data.draft_id, {
 		message: "Either 'html' or 'text' must be provided",
 	});
 

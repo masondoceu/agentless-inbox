@@ -39,6 +39,10 @@ export interface Email {
 	email_references?: string | null;
 	message_id?: string | null;
 	raw_headers?: string | null;
+	has_original?: number;
+	external_body?: number;
+	draft_revision?: number;
+	compose_mode?: "new" | "reply" | "reply-all" | "forward" | null;
 	attachments?: Attachment[];
 	snippet?: string | null;
 	// Thread aggregate fields (only present in threaded list view)

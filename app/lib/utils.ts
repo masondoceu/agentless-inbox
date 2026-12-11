@@ -10,7 +10,7 @@
  */
 import DOMPurify from "dompurify";
 import { formatQuotedDate } from "shared/dates";
-import type { Attachment } from "~/types";
+import type { Attachment, Email } from "~/types";
 
 export {
 	formatListDate,
@@ -143,9 +143,23 @@ export function getSignatureBlock(settings?: {
 		const content = sig.html
 			? DOMPurify.sanitize(sig.html)
 			: escapeHtml(sig.text || "");
-		return `<div style="border-top: 1px solid #ccc; margin-top: 16px; padding-top: 12px;">${content}</div>`;
+		return `<div data-mail-signature>${content}</div>`;
 	}
 	return "";
+}
+
+export function changeSignature(body: string, oldSignature: string, newSignature: string) {
+	const template = document.createElement("template");
+	template.innerHTML = body;
+	const previous = template.content.querySelector("[data-mail-signature]");
+	if (!previous) return body + newSignature;
+	if (htmlToPlainText(previous.innerHTML) !== htmlToPlainText(oldSignature)) {
+		previous.removeAttribute("data-mail-signature");
+		previous.insertAdjacentHTML("afterend", newSignature);
+	} else {
+		previous.outerHTML = newSignature;
+	}
+	return template.innerHTML;
 }
 
 /**
@@ -200,6 +214,25 @@ export function getNonInlineAttachments(attachments?: Attachment[]): Attachment[
 	return attachments?.filter((attachment) => attachment.disposition !== "inline") ?? [];
 }
 
+export function correspondentAddresses(email: Email) {
+	let headerValues: string[] = [];
+	if (email.raw_headers) {
+		try {
+			const headers: { key: string; value: string }[] = JSON.parse(email.raw_headers);
+			if (Array.isArray(headers)) headerValues = headers.filter(({ key }) => /^(from|to|cc)$/i.test(key)).map(({ value }) => value);
+		} catch {
+			headerValues = [...email.raw_headers.replace(/\r?\n[ \t]+/g, " ").matchAll(/^(?:From|To|Cc):\s*([^\r\n]*)/gim)].map((match) => match[1]);
+		}
+	}
+	return parseRecipients([...headerValues, email.sender, email.recipient, email.cc].filter(Boolean).join(", ")).addresses;
+}
+
+export function inlineImageUrls(mailboxId: string, emailId: string, attachments?: Attachment[]) {
+	return (attachments || []).filter((file) => file.disposition === "inline" && file.content_id
+		&& /^image\/(png|jpeg|gif|webp|avif|bmp)$/i.test(file.mimetype))
+		.map((file) => getAttachmentUrl(mailboxId, emailId, file.id));
+}
+
 export function getAttachmentUrl(
 	mailboxId: string,
 	emailId: string,
@@ -218,3 +251,4 @@ export function downloadFile(url: string, filename: string) {
 	link.click();
 	document.body.removeChild(link);
 }
+import { parseRecipients } from "shared/recipients";
