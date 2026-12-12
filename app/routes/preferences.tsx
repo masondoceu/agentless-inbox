@@ -20,7 +20,12 @@ export function loader() { return redirect("/settings"); }
 
 export default function PreferencesRoute() { return null; }
 
+import { userStorageKey } from "~/lib/session";
+import { undoSeconds } from "~/components/TimePicker";
+
 export function PreferencesSettings() {
+	const [undo,setUndo]=useState<number | null>(null);
+	useEffect(()=>setUndo(undoSeconds()||0),[]);
 	const prefs = usePreferences();
 	const { data: mailboxes = [] } = useMailboxes();
 	const [permission, setPermission] = useState<ReturnType<typeof notificationPermission> | null>(null);
@@ -96,6 +101,15 @@ export function PreferencesSettings() {
 								<div key={key} className="contents"><dt>{label}</dt><dd><kbd className="text-kumo-subtle">{key}</kbd></dd></div>)}
 						</dl>
 					</details>
+				</section>
+		<section className={sheet}>
+					<h2 className="text-sm font-medium">Compose and reply</h2>
+					<label className="flex items-center justify-between gap-2 text-sm">Undo Send
+						<select className={selectStyle} disabled={undo===null} value={undo??0} onChange={e=>{
+							localStorage.setItem(userStorageKey("undo-send"),e.target.value);
+							setUndo(Number(e.target.value));
+						}}>{[0,5,10,20,30].map(n=><option key={n} value={n}>{n?n+" seconds":"Off"}</option>)}</select>
+					</label>
 				</section>
 	</div>;
 }

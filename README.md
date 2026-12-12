@@ -7,6 +7,7 @@
 ## Features
 
 - Send and receive emails through your own Cloudflare account
+- [Outbox, scheduled sending, Undo Send and Snooze](docs/outbox.md)
 - Rich text composition, manual drafts, replies, forwarding, and conversation threading
 - Draft autosave and recovery, per-identity signatures, and composer attachments
 - Custom folders, search, starred messages, Spam and bulk conversation actions
@@ -82,7 +83,7 @@ Production errors display a diagnostic ID where available. This ID can be matche
 
 ## Preferences and notifications
 
-Open Settings from the mailbox list or the gear. General contains appearance, updates, notifications, and shortcuts. Mailboxes contains the selected mailbox's settings, and Administration is available to instance administrators. Appearance is local to the browser profile. Notification settings and unread indicators are stored per user within that profile.
+Open Settings from the mailbox list or the gear. General contains Undo Send, appearance, updates, notifications, and shortcuts. Mailboxes contains the selected mailbox's settings, and Administration is available to instance administrators. Appearance is local to the browser profile. Notification settings and unread indicators are stored per user within that profile.
 
 Automatic updates run every 30 seconds by default, with 15, 30, 60 and 120 second options. Hidden tabs poll at one quarter of the active rate, subject to browser throttling. Refocusing or reconnecting refreshes the mailbox summaries. The title and favicon count unread messages in Inbox across the available mailboxes.
 

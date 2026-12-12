@@ -55,6 +55,15 @@ export class IdentityDO extends BaseIdentity {
 	}
 }
 export class MailboxDO extends BaseMailbox {
+	reserveSend(plan) {
+		return super.reserveSend(typeof plan==="string"?{requestId:plan,user:"fixture",selected:"primary",data:{subject:"Fixture"}}:plan);
+	}
+	async tick(){
+		this.ctx.storage.sql.exec("UPDATE outbox SET due=? WHERE due IS NOT NULL",Date.now()-10);
+		this.ctx.storage.sql.exec("UPDATE emails SET wake_at=? WHERE wake_at IS NOT NULL",Date.now()-10);
+		await super.alarm();
+	}
+	jobs(){return this.ctx.storage.sql.exec("SELECT state,attempts,receipt,due FROM outbox ORDER BY rowid").toArray();}
 	seedUsage(count, age=0) {
 		for(let i=0;i<count;i++) this.ctx.storage.sql.exec("INSERT INTO send_attempts (id,started_at,active) VALUES(?,?,0)",crypto.randomUUID(),Date.now()-age);
 	}
@@ -80,7 +89,18 @@ export class MailboxDO extends BaseMailbox {
 			const value = Reflect.get(target, key);
 			return typeof value === "function" ? value.bind(target) : value;
 		} });
-		super(ctx, { ...env, BUCKET: bucket });
+		super(ctx, { ...env, BUCKET: bucket,EMAIL:{async send(message){
+			await env.BUCKET.put("calls/"+crypto.randomUUID(),JSON.stringify(message));
+			const mode=await (await env.BUCKET.get("fixture/alarm-mode"))?.text();
+			if(mode==="hold"){
+				const deadline=Date.now()+20000;
+				while(!await env.BUCKET.head("fixture/go") && Date.now()<deadline) await new Promise(resolve=>setTimeout(resolve,50));
+			}
+			if(mode==="lost") throw new Error("Lost");
+			if(mode==="rate") throw Object.assign(new Error("Busy"),{code:"E_RATE_LIMIT_EXCEEDED"});
+			if(mode==="reject") throw Object.assign(new Error("Denied"),{code:"E_RECIPIENT_PLAN_RESTRICTED"});
+			return {messageId:"accepted@example.net"};
+		}} });
 	}
 }
 export default {

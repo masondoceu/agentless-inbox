@@ -1,3 +1,4 @@
+import TimePicker from "./TimePicker";
 import { Button, useKumoToastManager } from "@cloudflare/kumo";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -36,14 +37,14 @@ export function useMessageSelection(mailboxId: string | undefined, emails: Email
 		});
 	};
 
-	const applySelection = async () => {
-		if (!mailboxId || !selected.size || !bulkAction || working) return;
-		if (bulkAction === "delete" && includesPermanent
+	const applySelection = async (wakeAt?:number) => {
+		if (!mailboxId || !selected.size || (!bulkAction && !wakeAt) || working) return;
+		if (!wakeAt && bulkAction === "delete" && includesPermanent
 			&& !window.confirm("Permanently delete selected messages already in Trash or Drafts?")) return;
 		setWorking(true);
 		try {
 			const move = bulkAction.startsWith("move:");
-			if (bulkAction==="rules") {
+			if (!wakeAt && bulkAction==="rules") {
 				const {config} = await api.postmaster(mailboxId);
 				let after = 0;
 				let version: number | undefined;
@@ -54,11 +55,11 @@ export function useMessageSelection(mailboxId: string | undefined, emails: Email
 				} while (after && currentView.current===viewKey);
 			} else await api.bulk(mailboxId, {
 				ids: [...selected], folder, threaded: Boolean(folder),
-				action: move ? "move" : bulkAction, folderId: move ? bulkAction.slice(5) : undefined,
+				wakeAt, action: wakeAt?"snooze":move ? "move" : bulkAction, folderId: !wakeAt && move ? bulkAction.slice(5) : undefined,
 			});
 			setSelected(new Set());
 			setBulkAction("");
-			if (currentView.current === viewKey && (move || bulkAction === "delete")) closePanel();
+			if (currentView.current === viewKey && (wakeAt || move || bulkAction === "delete")) closePanel();
 			await queryClient.invalidateQueries({ queryKey: ["emails", mailboxId] });
 			await queryClient.invalidateQueries({ queryKey: ["search", mailboxId] });
 			await queryClient.invalidateQueries({ queryKey: queryKeys.folders.list(mailboxId) });
@@ -96,12 +97,13 @@ export function SelectionBar({ selection }: { selection: Selection }) {
 									{folder !== Folders.ARCHIVE && <option value={`move:${Folders.ARCHIVE}`}>Archive</option>}
 									<option value="delete">{includesPermanent ? "Delete messages" : "Move to Trash"}</option>
 									<optgroup label="Move to">
-										{folders.filter((item) => item.id !== Folders.DRAFT && item.id !== folder && item.id !== Folders.ARCHIVE).map((item) => (
+										{folders.filter((item) => item.id !== Folders.SNOOZED && item.id !== Folders.DRAFT && item.id !== folder && item.id !== Folders.ARCHIVE).map((item) => (
 											<option key={item.id} value={`move:${item.id}`}>{item.name}</option>
 										))}
 									</optgroup>
 								</select>
-								<Button size="sm" variant="secondary" disabled={!bulkAction} loading={working} onClick={applySelection}>Apply</Button>
+								<Button size="sm" variant="secondary" disabled={!bulkAction} loading={working} onClick={()=>applySelection()}>Apply</Button>
+								{(folder==="inbox"||folder===Folders.SNOOZED) && <TimePicker label="Snooze" disabled={working} onPick={applySelection}/>}
 							</>
 						)}
 					</div>

@@ -10,6 +10,12 @@ The combined project starting with v105-indev.2 is distributed under [GNU AGPL v
 4. Host the complete corresponding source at a stable, no-charge HTTPS location accessible to every remote user. Set the public Worker variable `SOURCE_URL`, for example `https://sources.example.org/inbox/build-105-2.tar.gz`. Use a permanent path without embedded credentials, query strings or fragments. The application omits absent or invalid links and does not automatically publish any files. An unset link leaves this deployment step incomplete.
 5. Check **Settings → About → Corresponding source** with a non-administrative account. Pending and disabled accounts also see the configured link on the account screen. Verify that the download matches the running instance and remains accessible. Update it for every modified build. The project home page may point to a different revision.
 
+## Public archive
+
+Run `npm run source` in a reviewed source checkout. It creates a versioned tar.gz from `source-files.txt`. Update that list for local patches, assets and build inputs. The script checks the reviewed Wrangler template and rejects substituted paths. Review every included file for embedded secrets before publication. Use a clean template for any operator-specific settings. Do not distribute the workspace ZIP, build directory, local profiles, .dev.vars or .wrangler. The build omits the generated preview variables. Use test-mode development for local authentication.
+
+Extract and rebuild the archive before publishing. Also supply the dependency sources and other required components described above, and set SOURCE_URL to the complete offer. The archive alone does not collect those external components.
+
 ## Attribution review
 
 The reference tree is pinned in [package.json](../package.json). It contains no separate NOTICE file. Its LICENSE included Cloudflare's copyright and application notice, reproduced in this project's NOTICE. The two inherited favicon files are unchanged. The fork marks changed files, including earlier revisions, in accordance with [Apache section 4](https://www.apache.org/licenses/LICENSE-2.0). The [GNU license list](https://www.gnu.org/licenses/license-list.html#apache2) describes Apache 2.0 compatibility with GPLv3 and [the AGPL's additional network terms](https://www.gnu.org/licenses/license-list.html#AGPLv3.0).

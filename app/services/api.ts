@@ -123,7 +123,7 @@ interface EmailListResponse {
 
 async function send(url: string, email: unknown) {
 	const result = await post<{ id: string; status: string }>(url, email);
-	if (!result || result.status !== "sent" || typeof result.id !== "string" || !result.id) invalidResponse();
+	if (!result || !["sent","queued"].includes(result.status) || typeof result.id !== "string" || !result.id) invalidResponse();
 	return result;
 }
 
@@ -160,6 +160,7 @@ export interface DraftInput {
 // ---------- API client ----------
 
 const adminPath = "/api/v1/administration";
+export type Job={id:string;draft:string|null;actor:string;state:string;reason:string|null;due:number|null;version:number;subject:string;deferred:number};
 const mailboxPath = (id: string, administrative = false) => `${administrative ? adminPath : "/api/v1"}/mailboxes/${mailboxSegment(id)}`;
 
 const api = {
@@ -228,6 +229,8 @@ const api = {
 	// Emails
 	listEmails: (mailboxId: string, params: Record<string, string>, opts?: { signal?: AbortSignal }) =>
 		get<EmailListResponse | Email[]>(`${mailboxPath(mailboxId)}/emails`, { params, signal: opts?.signal }).then(emailResults),
+	outbox:(box:string)=>get<Job[]>(mailboxPath(box)+"/outbox").then(list),
+	changeJob:(box:string,input:{id:string;version:number;action:string;at?:number})=>post(mailboxPath(box)+"/outbox",input),
 	sendEmail: (mailboxId: string, email: unknown) =>
 		send(`${mailboxPath(mailboxId)}/emails`, email),
 	getEmail: (mailboxId: string, id: string, opts?: { signal?: AbortSignal }) =>
@@ -239,7 +242,7 @@ const api = {
 		del<void>(`${mailboxPath(mailboxId)}/emails/${encodeURIComponent(id)}${revision === undefined ? "" : "?revision=" + revision}`),
 	moveEmail: (mailboxId: string, id: string, folderId: string) =>
 		post<void>(`${mailboxPath(mailboxId)}/emails/${encodeURIComponent(id)}/move`, { folderId }),
-	bulk: (mailboxId: string, selection: { ids: string[]; folder?: string; threaded: boolean; action: string; folderId?: string }) =>
+	bulk: (mailboxId: string, selection: { wakeAt?:number; ids: string[]; folder?: string; threaded: boolean; action: string; folderId?: string }) =>
 		post<{ affected: number }>(`${mailboxPath(mailboxId)}/bulk`, selection),
 	getThread: (mailboxId: string, threadId: string, opts?: { signal?: AbortSignal }) =>
 		get<Email[]>(`${mailboxPath(mailboxId)}/threads/${encodeURIComponent(threadId)}`, { signal: opts?.signal }).then(list),

@@ -5,6 +5,7 @@
 
 export const Folders = {
 	INBOX: "inbox",
+	SNOOZED: "~snoozed",
 	SENT: "sent",
 	DRAFT: "draft",
 	ARCHIVE: "archive",
@@ -21,6 +22,7 @@ export type FolderId = (typeof Folders)[keyof typeof Folders];
  */
 export const SYSTEM_FOLDER_IDS: readonly FolderId[] = [
 	Folders.INBOX,
+	Folders.SNOOZED,
 	Folders.SENT,
 	Folders.DRAFT,
 	Folders.ARCHIVE,
@@ -34,6 +36,7 @@ export const SYSTEM_FOLDER_IDS: readonly FolderId[] = [
  */
 export const FOLDER_DISPLAY_NAMES: Record<string, string> = {
 	[Folders.INBOX]: "Inbox",
+	[Folders.SNOOZED]: "Snoozed",
 	[Folders.SENT]: "Sent",
 	[Folders.DRAFT]: "Drafts",
 	[Folders.ARCHIVE]: "Archive",

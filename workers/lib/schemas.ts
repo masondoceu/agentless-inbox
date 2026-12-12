@@ -82,6 +82,8 @@ export const SendEmailRequestSchema = z
 		in_reply_to: z.string().max(998).regex(/^[^\r\n<>]*$/).optional(),
 		references: z.array(z.string().max(998).regex(/^[^\r\n<>]*$/)).max(50).optional(),
 		thread_id: z.string().max(998).optional(),
+		send_at: z.number().int().positive().optional(),
+		undo_seconds: z.union([z.literal(5),z.literal(10),z.literal(20),z.literal(30)]).optional(),
 		request_id: z.string().min(1).max(128).optional(),
 		draft_id: DraftIdSchema.optional(),
 		draft_revision: z.number().int().nonnegative().optional(),

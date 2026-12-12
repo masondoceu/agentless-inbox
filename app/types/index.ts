@@ -28,6 +28,8 @@ export interface Mailbox {
 }
 
 export interface Email {
+	queued?:boolean;
+	wake_at?:number|null;
 	envelope_to?: string | null;
 	identity_id?: string | null;
 	signature_body?: string | null;

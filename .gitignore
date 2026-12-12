@@ -4,6 +4,7 @@ build/
 .react-router/
 *.tsbuildinfo
 *.tgz
+agentless-inbox-*.tar.gz
 .env
 .env.*
 !.env.example

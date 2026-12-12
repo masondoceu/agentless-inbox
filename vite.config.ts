@@ -63,6 +63,16 @@ export default defineConfig(({ command, mode }) => ({
       ...(command === "serve" && mode === "test" ? { remoteBindings: false, persistState: false, inspectorPort: false } : {}),
     }),
     distributionNotices(),
+    {
+      name: "exclude-preview-secrets",
+      apply: "build",
+      enforce: "post",
+      generateBundle: { order: "post", handler(_, bundle) {
+        for (const file of Object.keys(bundle)) {
+          if (/(^|\/)(\.env|\.dev\.vars)(\.|$)/.test(file)) delete bundle[file];
+        }
+      } },
+    },
     tailwindcss(),
     reactRouter(),
     tsconfigPaths(),

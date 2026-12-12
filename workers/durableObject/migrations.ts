@@ -285,4 +285,29 @@ export const mailboxMigrations: Migration[] = [
 			CREATE INDEX rule_diagnostic ON rule_runs(diagnostic);
 		`),
 	},
+	{
+		name: "16_outbox",
+		sql: txn(`
+			CREATE TABLE outbox (
+				id TEXT PRIMARY KEY, draft TEXT, actor TEXT NOT NULL, identity TEXT NOT NULL,
+				revision INTEGER, created INTEGER NOT NULL, due INTEGER, state TEXT NOT NULL,
+				version INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+				deferred INTEGER NOT NULL, subject TEXT NOT NULL, plan TEXT, bytes INTEGER NOT NULL, receipt TEXT, reason TEXT, token TEXT
+			);
+			CREATE INDEX outbox_deadlines ON outbox(due,id) WHERE due IS NOT NULL;
+			CREATE INDEX outbox_due ON outbox(state,due);
+			CREATE INDEX outbox_draft ON outbox(draft);
+			CREATE TABLE submission_history(token TEXT PRIMARY KEY, job TEXT NOT NULL, started INTEGER NOT NULL, result TEXT NOT NULL, receipt TEXT);
+			INSERT INTO folders(id,name,is_deletable) VALUES('~snoozed',
+				CASE WHEN EXISTS(SELECT 1 FROM folders WHERE name='Snoozed') THEN '~snoozed-' || hex(randomblob(12)) ELSE 'Snoozed' END,0);
+			-- desconta o incremento de mailbox_folder_insert pela pasta de sistema
+			UPDATE mailbox_activity SET revision=revision-1 WHERE id=1;
+			ALTER TABLE emails ADD COLUMN wake_at INTEGER;
+			CREATE INDEX snooze_due ON emails(wake_at) WHERE wake_at IS NOT NULL;
+			CREATE TRIGGER clear_snooze AFTER UPDATE OF folder_id ON emails
+			WHEN NEW.folder_id <> '~snoozed' AND NEW.wake_at IS NOT NULL BEGIN
+				UPDATE emails SET wake_at=NULL WHERE id=NEW.id;
+			END;
+		`),
+	},
 ];

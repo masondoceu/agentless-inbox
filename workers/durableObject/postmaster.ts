@@ -45,7 +45,7 @@ export function save(sql: SqlStorage, next: Config, actor: string) {
 		for (const a of rule.actions) {
 			if (
 				a.type === "move" &&
-				(["sent", "draft"].includes(a.folder) ||
+				(["sent", "draft","~snoozed"].includes(a.folder) ||
 					!sql.exec("SELECT 1 FROM folders WHERE id=?", a.folder).toArray().length)
 			)
 				return null;

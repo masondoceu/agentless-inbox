@@ -6,6 +6,7 @@
 import { Banner, Button, Dialog, Input, Loader, Text } from "@cloudflare/kumo";
 import { FloppyDiskIcon, PaperPlaneTiltIcon } from "@phosphor-icons/react";
 import { useParams } from "react-router";
+import TimePicker from "./TimePicker";
 import { useComposeForm } from "~/hooks/useComposeForm";
 import { sendWithKeyboard } from "~/hooks/useMailShortcuts";
 import RecipientFields from "./RecipientFields";
@@ -120,10 +121,7 @@ export default function ComposeEmail({ sender, choices, onTransfer, onClosed }: 
 						>
 							Discard
 						</Button>
-						<div className="flex items-center gap-2">
-							<Button
-								type="button"
-								variant="secondary"
+						<div className="flex flex-wrap items-center gap-2"><Button type="button" variant="secondary"
 								size="sm"
 								loading={isSavingDraft}
 								disabled={isSending}
@@ -132,8 +130,8 @@ export default function ComposeEmail({ sender, choices, onTransfer, onClosed }: 
 							>
 								{isSavingDraft ? "Saving..." : "Save as Draft"}
 							</Button>
-							<Button
-								type="submit"
+							<TimePicker label="Send later" disabled={!initialized || uncertain || isSavingDraft || isSending || !canSend} onPick={at=>handleSend(undefined,close,at)}/>
+							<Button type="submit"
 								variant="primary"
 								size="sm"
 								loading={isSending}

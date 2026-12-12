@@ -3,6 +3,7 @@
 // Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
+import { executeSend, type SendPlan } from "../routes/reply-forward";
 import { identityRegistry } from "../identity";
 import { sendRateLimit, settings, save, processMail, runBatch, record, type Dispatch } from "./postmaster";
 import { fold, type Config, type Manual, type Run } from "../../shared/postmaster";
@@ -262,7 +263,7 @@ export class MailboxDO extends DurableObject<Env> {
 				ON CONFLICT(key) DO UPDATE SET due = 0`);
 			this.ctx.storage.sql.exec("DELETE FROM emails");
 			this.ctx.storage.sql.exec("DELETE FROM contacts");
-			this.ctx.storage.sql.exec("DELETE FROM send_attempts");
+			this.ctx.storage.sql.exec("DELETE FROM outbox; DELETE FROM submission_history; DELETE FROM send_attempts;");
 			this.ctx.storage.sql.exec("DELETE FROM postmaster; DELETE FROM rule_runs; DELETE FROM rule_effects;");
 			this.ctx.storage.sql.exec("DELETE FROM folders WHERE is_deletable = 1");
 			this.ctx.storage.sql.exec("UPDATE mailbox_lifecycle SET removing = NULL");
@@ -292,6 +293,23 @@ export class MailboxDO extends DurableObject<Env> {
 	}
 
 	async alarm() {
+		try {
+			try {
+				await this.#cleanup();
+			} finally {
+				if (!this.#closed()) await this.#runDue();
+			}
+		} finally {
+			const next = this.ctx.storage.sql
+				.exec<{ due: number | null }>(
+					"SELECT MIN(due) due FROM (SELECT MIN(due) due FROM outbox UNION ALL SELECT MIN(wake_at) FROM emails WHERE wake_at IS NOT NULL)",
+				)
+				.one().due;
+			if (next !== null) await this.#armCleanup(Math.max(next, Date.now() + (this.#closed()?60000:1000)));
+		}
+	}
+
+	async #cleanup() {
 		const finishRemoval = this.#mailboxChange.catch(() => {}).then(async () => {
 			const pending = this.ctx.storage.sql.exec<{ removing: string | null }>("SELECT removing FROM mailbox_lifecycle").toArray()[0]?.removing;
 			if (!pending) return;
@@ -336,14 +354,30 @@ export class MailboxDO extends DurableObject<Env> {
 			.from(schema.emails).where(eq(schema.emails.id, id)).get()?.present);
 	}
 
-	async applyBulk(selection: { ids: string[]; folder?: string; threaded: boolean; action: "read" | "unread" | "star" | "unstar" | "move" | "delete"; folderId?: string }) {
-		const { ids, folder, threaded, action, folderId } = selection;
+	async applyBulk(selection: {
+		ids: string[];
+		folder?: string;
+		threaded: boolean;
+		wakeAt?: number;
+		action: "snooze" | "read" | "unread" | "star" | "unstar" | "move" | "delete";
+		folderId?: string;
+	}) {
+		const { ids, folder, threaded, action, folderId, wakeAt } = selection;
+		if (folderId === Folders.SNOOZED) return null;
+		if (action === "snooze" && (!wakeAt || wakeAt <= Date.now() || wakeAt > Date.now() + 366 * 86400000)) return null;
 		await this.#armCleanup();
 		return this.ctx.storage.transactionSync(() => {
-			if (action === "move" && (!folderId || folderId === "draft" || !this.db.select({ id: schema.folders.id }).from(schema.folders).where(eq(schema.folders.id, folderId)).get())) return null;
+			if (
+				action === "move" &&
+				(!folderId ||
+					folderId === "draft" ||
+					!this.db.select({ id: schema.folders.id }).from(schema.folders).where(eq(schema.folders.id, folderId)).get())
+			)
+				return null;
 			const placeholders = ids.map((_, i) => `?${i + 2}`).join(", ");
-			const rows = [...this.ctx.storage.sql.exec<{ id: string; folder_id: string }>(
-				`WITH visible AS (
+			const rows = [
+				...this.ctx.storage.sql.exec<{ id: string; folder_id: string }>(
+					`WITH visible AS (
 					SELECT id, folder_id, CASE
 						WHEN folder_id = 'draft' AND ?1 = 'draft' THEN COALESCE(in_reply_to, id)
 						WHEN thread_id IS NOT NULL THEN thread_id
@@ -352,9 +386,12 @@ export class MailboxDO extends DurableObject<Env> {
 					FROM emails WHERE ?1 IS NULL OR ${FOLDER_FILTER_SQL}
 				)
 				SELECT id, folder_id FROM visible WHERE ${threaded && folder ? `conversation_id IN (SELECT conversation_id FROM visible WHERE id IN (${placeholders}))` : `id IN (${placeholders})`}`,
-				folder ?? null, ...ids,
-			)];
+					folder ?? null,
+					...ids,
+				),
+			];
 			for (const row of rows) {
+				if (action === "snooze" && !["inbox", "~snoozed"].includes(row.folder_id)) return null;
 				if ((action === "delete" || action === "move") && this.#sendingDraft(row.id)) return "busy" as const;
 			}
 			for (const row of rows) {
@@ -362,9 +399,17 @@ export class MailboxDO extends DurableObject<Env> {
 					this.#deleteEmail(row.id);
 					continue;
 				}
-				const flags = action === "read" || action === "unread" ? { read: Number(action === "read") }
-					: action === "star" || action === "unstar" ? { starred: Number(action === "star") }
-					: { folder_id: action === "move" ? folderId : Folders.TRASH };
+				if (action === "snooze") {
+					this.ctx.storage.sql.exec("UPDATE emails SET folder_id='~snoozed',wake_at=? WHERE id=?", wakeAt!, row.id);
+					this.ctx.storage.sql.exec("DELETE FROM mail_arrivals WHERE email_id=?", row.id);
+					continue;
+				}
+				const flags =
+					action === "read" || action === "unread"
+						? { read: Number(action === "read") }
+						: action === "star" || action === "unstar"
+							? { starred: Number(action === "star") }
+							: { folder_id: action === "move" ? folderId : Folders.TRASH };
 				this.db.update(schema.emails).set(flags).where(eq(schema.emails.id, row.id)).run();
 			}
 			return rows.length;
@@ -380,42 +425,294 @@ export class MailboxDO extends DurableObject<Env> {
 		return null;
 	}
 
-	async reserveSend(id: string, draftId: string | null, revision?: number, identity = "primary", actor?: string, sender?: string) {
+	async reserveSend(plan: SendPlan) {
+		const { requestId: id, user: actor, selected: identity, data } = plan;
+		const draft = data.draft_id ?? null;
+		const revision = data.draft_revision ?? null;
+		const now = Date.now();
+		const due = data.send_at ?? (data.undo_seconds ? now + data.undo_seconds * 1000 : null);
+		const conflict = { status: "conflict" as const };
+		if (due !== null && (due <= now || due > now + 366 * 86400000)) return conflict;
+		await this.#armCleanup(due ?? now + 600000);
 		return this.ctx.storage.transactionSync(() => {
-			if (this.#closed()) return { status: "conflict" as const };
-			const prior = [...this.ctx.storage.sql.exec<{ sent_id: string | null; draft_id: string | null; identity_id: string | null; actor_id: string | null }>(
-				"SELECT draft_id, sent_id, identity_id, actor_id FROM send_attempts WHERE id = ? OR draft_id = ? ORDER BY (id = ?) DESC LIMIT 1", id, draftId, id,
-			)][0];
-			if (prior && prior.draft_id !== draftId) return { status: "conflict" as const };
+			if (this.#closed()) return conflict;
+			const sql = this.ctx.storage.sql;
+			const prior = sql
+				.exec<{ draft_id: string | null; sent_id: string | null; actor_id: string; identity_id: string }>(
+					"SELECT draft_id,sent_id,actor_id,identity_id FROM send_attempts WHERE id=? OR draft_id=? ORDER BY (id=?) DESC LIMIT 1",
+					id,
+					draft,
+					id,
+				)
+				.toArray()[0];
 			if (prior) {
+				if (prior.draft_id !== draft) return conflict;
 				if (!prior.sent_id) return { status: "uncertain" as const };
-				if (prior.actor_id !== (actor ?? null) || (prior.identity_id || "primary") !== identity) return { status: "conflict" as const };
+				if (prior.actor_id !== actor || (prior.identity_id || "primary") !== identity) return conflict;
 				return { status: "sent" as const, id: prior.sent_id };
 			}
-			if (draftId) {
-				const draft = this.#draftState(draftId);
-				if (draft?.folder_id !== Folders.DRAFT || (draft.identity_id || "primary") !== identity
-					|| (draft.identity_id && sender && draft.sender !== sender) || draft.draft_revision !== revision) return { status: "conflict" as const };
+			const existing = sql
+				.exec<{
+					id: string;
+					state: string;
+					actor: string;
+					draft: string;
+					revision: number;
+					identity: string;
+					deferred: number;
+				}>(
+					"SELECT id,state,actor,draft,revision,identity,deferred FROM outbox WHERE id=? OR (draft=? AND state NOT IN ('accepted','cancelled')) ORDER BY (id=?) DESC LIMIT 1",
+					id,
+					draft,
+					id,
+				)
+				.toArray()[0];
+			if (
+				existing &&
+				!(
+					existing.state === "failed" &&
+					!existing.deferred &&
+					(existing.id !== id || existing.actor === actor) &&
+					existing.draft === draft
+				)
+			) {
+				if (
+					existing.id === id &&
+					existing.actor === actor &&
+					existing.draft === draft &&
+					existing.revision === revision &&
+					existing.identity === identity &&
+					due &&
+					["waiting", "scheduled"].includes(existing.state)
+				)
+					return { status: "queued" as const };
+				else return conflict;
 			}
-			const limit = sendRateLimit(this.ctx.storage.sql);
+			if (draft) {
+				const d = this.#draftState(draft);
+				if (
+					d?.folder_id !== "draft" ||
+					d.draft_revision !== revision ||
+					(d.identity_id || "primary") !== identity ||
+					(d.identity_id && d.sender !== plan.identity.email) ||
+					this.#sendingDraft(draft)
+				)
+					return conflict;
+			}
+			const payload = JSON.stringify(plan);
+			const length = new TextEncoder().encode(payload).length;
+			const bytes = length + (draft ? this.#attachments(draft).reduce((n, a) => n + a.size, 0) : 0);
+			const usage = sql
+				.exec<{ n: number; total: number }>(
+					"SELECT COUNT(*) n,coalesce(SUM(bytes),0) total FROM outbox WHERE state IN ('waiting','scheduled','preparing','submitting') OR (state='failed' AND deferred=1)",
+				)
+				.one();
+			if (usage.n >= 100 || usage.total + bytes > 256 * 1024 * 1024 || (due && length > 1800000))
+				return { status: "limited" as const, error: "Outbox capacity exceeded." };
+			const limit = !due && sendRateLimit(sql);
 			if (limit) return { status: "limited" as const, error: limit };
-			const token = crypto.randomUUID();
-			this.ctx.storage.sql.exec("INSERT INTO send_attempts (id, draft_id, started_at, identity_id, actor_id, reservation) VALUES (?, ?, ?, ?, ?, ?)",
-				id, draftId, Date.now(), identity, actor ?? null, token);
-			return { status: "ready" as const, token };
+			if (existing !== undefined) sql.exec("DELETE FROM outbox WHERE id=?", existing.id);
+			sql.exec(
+				"INSERT INTO outbox(id,draft,actor,identity,revision,created,due,state,version,plan,bytes,deferred,subject) VALUES(?,?,?,?,?,?,?,?,1,?,?,?,?)",
+				id,
+				draft,
+				actor,
+				identity,
+				revision,
+				now,
+				due,
+				data.send_at ? "scheduled" : "waiting",
+				due ? payload : null,
+				bytes,
+				Number(!!due),
+				data.subject,
+			);
+			if (due) return { status: "queued" as const };
+			return { status: "ready" as const, token: this.#claim(id) };
 		});
 	}
 
-	async rejectSend(id: string, token: string, keys: string[]) {
+	#claim(id: string) {
+		const sql = this.ctx.storage.sql;
+		const token = crypto.randomUUID();
+		const now = Date.now();
+		sql.exec(
+			"INSERT INTO send_attempts(id,draft_id,started_at,identity_id,actor_id,reservation) SELECT id,draft,?,identity,actor,? FROM outbox WHERE id=? AND state IN ('waiting','scheduled')",
+			now,
+			token,
+			id,
+		);
+		sql.exec(
+			"UPDATE outbox SET state='preparing',token=?,attempts=attempts+1,version=version+1,due=?,reason=NULL WHERE id=?",
+			token,
+			now + 600000,
+			id,
+		);
+		sql.exec("INSERT INTO submission_history VALUES(?,?,?,'preparing',NULL)", token, id, now);
+		return token;
+	}
+
+	async beginSubmission(id: string, token: string) {
+		const sql = this.ctx.storage.sql;
+		if (
+			this.#closed() ||
+			!sql.exec("UPDATE outbox SET state='submitting' WHERE id=? AND token=? AND state='preparing'", id, token)
+				.rowsWritten
+		)
+			return false;
+		sql.exec("UPDATE submission_history SET result='submitting' WHERE token=?", token);
+		await this.ctx.storage.sync();
+		return true;
+	}
+
+	async acceptReceipt(id: string, token: string, receipt: string) {
+		const sql = this.ctx.storage.sql;
+		sql.exec(
+			"UPDATE outbox SET receipt=?,state='accepted',due=NULL,subject='',plan=NULL WHERE id=? AND token=?",
+			receipt,
+			id,
+			token,
+		);
+		sql.exec("UPDATE submission_history SET result='accepted',receipt=? WHERE token=?", receipt, token);
+		await this.ctx.storage.sync();
+	}
+
+	async rejectSend(id: string, token: string, keys: string[], reason = "Check sender and message", transient = false) {
 		await this.#armCleanup();
 		this.ctx.storage.transactionSync(() => {
 			this.#queueObjects(keys);
-			this.ctx.storage.sql.exec("DELETE FROM send_attempts WHERE id = ? AND reservation = ? AND sent_id IS NULL", id, token);
+			const sql = this.ctx.storage.sql;
+			const row = sql
+				.exec<{ attempts: number; deferred: number }>(
+					"SELECT attempts,deferred FROM outbox WHERE id=? AND token=? AND state IN ('preparing','submitting')",
+					id,
+					token,
+				)
+				.toArray()[0];
+			if (!row) return;
+			const retry = row.deferred && row.attempts < 3 && (transient || reason === "preparation");
+			sql.exec(
+				"UPDATE outbox SET state=?,due=?,reason=?,version=version+1 WHERE id=?",
+				retry ? "waiting" : "failed",
+				retry ? Date.now() + 60000 * 4 ** (row.attempts - 1) : null,
+				reason,
+				id,
+			);
+			sql.exec("UPDATE submission_history SET result=? WHERE token=?", reason, token);
+			sql.exec("DELETE FROM send_attempts WHERE id=? AND reservation=? AND sent_id IS NULL", id, token);
 		});
 	}
 
 	async stopSend(id: string, token: string) {
-		this.ctx.storage.sql.exec("UPDATE send_attempts SET active = 0 WHERE id = ? AND reservation = ?", id, token);
+		const sql = this.ctx.storage.sql;
+		sql.exec("UPDATE send_attempts SET active=0 WHERE id=? AND reservation=?", id, token);
+		sql.exec(
+			"UPDATE outbox SET state='uncertain',due=NULL,plan=NULL WHERE id=? AND token=? AND receipt IS NULL",
+			id,
+			token,
+		);
+		sql.exec("UPDATE submission_history SET result='uncertain' WHERE token=? AND receipt IS NULL", token);
+	}
+
+	async listOutbox() {
+		return this.ctx.storage.sql
+			.exec<{
+				id: string;
+				draft: string | null;
+				actor: string;
+				due: number | null;
+				state: string;
+				subject: string;
+				version: number;
+				reason: string | null;
+				deferred: number;
+			}>(
+				"SELECT id,draft,actor,due,state,subject,version,reason,deferred FROM outbox WHERE state NOT IN ('cancelled','accepted') ORDER BY (due IS NULL),deferred DESC,created DESC LIMIT 200",
+			)
+			.toArray();
+	}
+
+	async changeJob(id: string, version: number, user: string, owner: boolean, action: string, at?: number) {
+		const now = Date.now();
+		if (action === "reschedule" && (!at || at <= now || at > now + 366 * 86400000)) return false;
+		await this.#armCleanup(action === "reschedule" ? at : now + 100);
+		return this.ctx.storage.transactionSync(() => {
+			const sql = this.ctx.storage.sql;
+			const job = sql
+				.exec<{ actor: string; draft: string; state: string; deferred: number }>(
+					"SELECT actor,draft,state,deferred FROM outbox WHERE id=? AND version=?",
+					id,
+					version,
+				)
+				.toArray()[0];
+			if (
+				this.#closed() ||
+				!job ||
+				(job.actor !== user && !(owner && action === "cancel")) ||
+				!["scheduled", "waiting", "failed"].includes(job.state)
+			)
+				return false;
+			if (action === "cancel") {
+				sql.exec("UPDATE outbox SET state='cancelled',subject='',plan=NULL,due=NULL,version=version+1 WHERE id=?", id);
+				if (job.deferred)
+					sql.exec(
+						"UPDATE emails SET draft_revision=draft_revision+1,draft_write_id=NULL WHERE id=? AND folder_id='draft'",
+						job.draft,
+					);
+			} else {
+				if (!job.deferred) return false;
+				sql.exec(
+					"UPDATE outbox SET state=?,due=?,version=version+1 WHERE id=?",
+					action === "reschedule" ? "scheduled" : "waiting",
+					action === "reschedule" ? at! : now,
+					id,
+				);
+			}
+			return true;
+		});
+	}
+
+	async #runDue() {
+		if (this.#closed()) return;
+		const sql = this.ctx.storage.sql;
+		sql.exec(
+			"UPDATE emails SET folder_id='inbox',wake_at=NULL WHERE id IN (SELECT id FROM emails WHERE folder_id='~snoozed' AND wake_at<=? LIMIT 100)",
+			Date.now(),
+		);
+		for (let i = 0; i < 3 && !this.#closed(); i++) {
+			const row = sql
+				.exec<{ id: string; plan: string; token: string; state: string; due: number }>(
+					"SELECT id,plan,token,state,due FROM outbox WHERE due<=? ORDER BY due,id LIMIT 1",
+					Date.now(),
+				)
+				.toArray()[0];
+			if (!row) break;
+			if (row.state === "submitting") {
+				await this.stopSend(row.id, row.token);
+				continue;
+			}
+			if (row.state === "preparing") {
+				await this.rejectSend(row.id, row.token, [], "preparation");
+				continue;
+			}
+			if (Date.now() - row.due > 86400000 || sendRateLimit(sql)) {
+				sql.exec(
+					"UPDATE outbox SET state='failed',reason=?,due=NULL,version=version+1 WHERE id=?",
+					Date.now() - row.due > 86400000 ? "Over 24 hours late" : "Mailbox sending limit",
+					row.id,
+				);
+				continue;
+			}
+			const token = this.ctx.storage.transactionSync(() => this.#claim(row.id));
+			let plan: SendPlan;
+			try {
+				plan = JSON.parse(row.plan);
+			} catch {
+				await this.rejectSend(row.id, token, [], "Invalid queue entry");
+				continue;
+			}
+			await executeSend(this.env, this, plan, token);
+		}
 	}
 
 	async completeSend(requestId: string, token: string, draftId: string | null, revision: number | undefined, email: EmailData, attachments: AttachmentData[]) {
@@ -439,7 +736,24 @@ export class MailboxDO extends DurableObject<Env> {
 	}
 
 	#sendingDraft(id: string) {
-		return [...this.ctx.storage.sql.exec("SELECT 1 FROM send_attempts WHERE draft_id = ? AND active = 1 AND started_at > ?", id, Date.now() - 10 * 60_000)].length > 0;
+		if (
+			this.ctx.storage.sql
+				.exec(
+					"SELECT 1 FROM outbox WHERE draft=? AND (state IN ('waiting','scheduled','preparing','submitting','uncertain') OR (deferred=1 AND state='failed')) LIMIT 1",
+					id,
+				)
+				.toArray().length
+		)
+			return true;
+		return (
+			[
+				...this.ctx.storage.sql.exec(
+					"SELECT 1 FROM send_attempts WHERE draft_id = ? AND active = 1 AND started_at > ?",
+					id,
+					Date.now() - 10 * 60_000,
+				),
+			].length > 0
+		);
 	}
 
 	async saveDraft(email: EmailData, attachments: AttachmentData[] | undefined, expected: number | undefined, writeId?: string) {
@@ -848,6 +1162,7 @@ export class MailboxDO extends DurableObject<Env> {
 
 		return {
 			...email,
+			queued: email.folder_id === "draft" && this.#sendingDraft(id),
 			body: email.external_body ? await this.#loadBody(id) : email.body,
 			read: !!email.read,
 			starred: !!email.starred,
@@ -894,6 +1209,7 @@ export class MailboxDO extends DurableObject<Env> {
 		}
 
 		return emailRows.map((email) => ({
+			queued: email.folder_id === "draft" && this.#sendingDraft(email.id),
 			...email,
 			read: !!email.read,
 			starred: !!email.starred,
@@ -952,6 +1268,7 @@ export class MailboxDO extends DurableObject<Env> {
 	}
 
 	#deleteEmail(id: string) {
+		this.ctx.storage.sql.exec("UPDATE outbox SET state='cancelled',subject='' WHERE draft=? AND state='failed' AND deferred=0", id);
 		const email = this.db.select({ has_original: schema.emails.has_original, external_body: schema.emails.external_body })
 			.from(schema.emails).where(eq(schema.emails.id, id)).get();
 		if (!email) return false;
@@ -996,7 +1313,7 @@ export class MailboxDO extends DurableObject<Env> {
 		const folders = sql.exec<{id:string; name:string; is_deletable:number}>("SELECT * FROM folders").toArray();
 		if (existing && !folders.some(f=>f.id===id && f.is_deletable)) return null;
 		if (!existing && folders.length >= 256) return null;
-		if (folders.some(f=>f.id!==id && (fold(f.id)===fold(name) || fold(f.name)===fold(name))) || ["inbox","sent","trash","spam","archive","draft","drafts"].includes(fold(name))) return null;
+		if (folders.some(f=>f.id!==id && (fold(f.id)===fold(name) || fold(f.name)===fold(name))) || ["inbox","sent","trash","spam","archive","draft","drafts","snoozed","scheduled","outbox"].includes(fold(name))) return null;
 		if (existing) sql.exec("UPDATE folders SET name=? WHERE id=?",name,id);
 		else sql.exec("INSERT INTO folders VALUES(?,?,1)",id,name);
 		return {id,name};
@@ -1041,7 +1358,7 @@ export class MailboxDO extends DurableObject<Env> {
 			.where(eq(schema.folders.id, folderId))
 			.get();
 
-		if (!folder || folderId === "draft" || this.#sendingDraft(id)) return false;
+		if (!folder || folderId === Folders.SNOOZED || folderId === "draft" || this.#sendingDraft(id)) return false;
 
 		this.db
 			.update(schema.emails)

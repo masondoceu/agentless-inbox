@@ -205,6 +205,14 @@ app.get("/api/v1/mailboxes/:mailboxId/emails", async (c: AppContext) => {
 	return c.json(emails);
 });
 
+const outboxPath="/api/v1/mailboxes/:mailboxId/outbox";
+app.get(outboxPath,async (c:AppContext)=>c.json(await c.var.mailboxStub.listOutbox()));
+app.post(outboxPath,bodyLimit({maxSize:4096}),async(c:AppContext)=>{
+	const {id,version,action,at}=z.object({id:z.string().max(128),version:z.number().int(),action:z.enum(["cancel","reschedule","now"]),at:z.number().int().optional()}).parse(await c.req.json());
+	return await c.var.mailboxStub.changeJob(id,version,c.var.session.id,c.var.mailboxRole==="owner",action,at)
+		? c.json({ok:true}) : c.json({error:"Send changed or no longer available."},409);
+});
+
 app.post("/api/v1/mailboxes/:mailboxId/emails", handleSendEmail);
 
 app.post("/api/v1/mailboxes/:mailboxId/bulk", async (c: AppContext) => {
@@ -212,7 +220,8 @@ app.post("/api/v1/mailboxes/:mailboxId/bulk", async (c: AppContext) => {
 		ids: z.array(z.string().min(1).max(128)).min(1).max(100),
 		folder: z.string().min(1).max(128).optional(),
 		threaded: z.boolean().default(false),
-		action: z.enum(["read", "unread", "star", "unstar", "move", "delete"]),
+		wakeAt: z.number().int().optional(),
+		action: z.enum(["snooze","read", "unread", "star", "unstar", "move", "delete"]),
 		folderId: z.string().min(1).max(128).optional(),
 	}).parse(await c.req.json());
 	const affected = await c.var.mailboxStub.applyBulk(selection);

@@ -289,7 +289,7 @@ export default function SettingsCenter() {
 		setParams((old) => { const next = new URLSearchParams(old); next.set(key, value); return next; });
 	}
 	return <MailboxLayout settingsMailbox={params.has("mailbox") ? current?.id : undefined}>
-		<div className="h-full overflow-y-auto px-4 py-4 md:px-8 md:py-6">
+		<div className="h-full overflow-y-auto [scrollbar-gutter:stable] px-4 py-4 md:px-8 md:py-6">
 			<div className="mx-auto grid max-w-5xl gap-4 md:grid-cols-[11rem_minmax(0,1fr)] md:gap-7">
 				<nav aria-label="Settings sections" className="flex flex-wrap items-start gap-2 md:flex-col">
 					{sections.map((item) => <Link key={item} to={"?" + new URLSearchParams({ ...Object.fromEntries(params), section: item })}

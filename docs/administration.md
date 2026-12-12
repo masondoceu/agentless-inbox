@@ -34,6 +34,10 @@ Roles combine when an administrator receives an explicit mailbox grant. The admi
 
 Role changes use a mailbox permission revision to detect competing edits. Revocation applies on subsequent authorization checks. The browser rechecks the session on focus, reconnect and a periodic poll, and discards the old in-memory view when the user or their access revision changes. A different user starts from the mailbox directory. Sensitive API reads check the access revision again before returning a successful response. Unified cursors are scoped to the same principal and revision. A batch checks write access for each mailbox at dispatch. The final check cannot cancel a response already streaming or an operation already dispatched. A completed operation or mail accepted by the provider remains completed. This mechanism cannot retract copies previously exported or shown.
 
+## Upgrade from v106-indev.2
+
+Keep both DO namespaces and the existing bucket. Read [Outbox](outbox.md) before upgrading or rolling back. Mailbox migration 16 adds durable jobs and shared wake times. Owners may cancel pending sends by others. Recheck pending work before removing accounts or mailboxes.
+
 ## Upgrade from v106-indev.1
 
 Keep all namespaces and update the client and Worker together. The mailbox opens with migration `15_rule_receipts`. Old attempts keep their status without a fabricated receipt. Review automations before enabling them and after ownership changes. Manual and automatic attempts now share the mailbox's sending budget. [Rules and recovery](postmaster.md)

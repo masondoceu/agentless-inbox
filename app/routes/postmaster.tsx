@@ -53,7 +53,7 @@ export default function Postmaster({ mailbox }: { mailbox: string }) {
 	if (!config || !query.data)
 		return query.error ? <Button onClick={() => void query.refetch()}>Reload rules</Button> : null;
 	const policy = query.data.policy;
-	const destinations = folders.filter((f) => !["sent", "draft"].includes(f.id));
+	const destinations = folders.filter((f) => !["sent", "draft","~snoozed"].includes(f.id));
 	const { rules, vacation: v } = config;
 	function change(edit: (copy: Config) => void) {
 		const copy = structuredClone(config!);

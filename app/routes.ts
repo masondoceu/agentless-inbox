@@ -19,6 +19,8 @@ export default [
 		route("emails/:folder", "routes/email-list.tsx"),
 		route("settings", "routes/settings.tsx"),
 		route("search", "routes/search-results.tsx"),
+		route("outbox","routes/outbox.tsx"),
+		route("scheduled","routes/outbox.tsx",{id:"scheduled"}),
 		route("contacts", "routes/contacts.tsx"),
 	]),
 	route("*", "routes/not-found.tsx"),

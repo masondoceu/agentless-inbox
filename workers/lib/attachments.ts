@@ -42,7 +42,7 @@ export function safeImageType(type: string) {
 
 export async function putAttachment(
 	bucket: R2Bucket,
-	stub: DurableObjectStub<MailboxDO>,
+	stub: Pick<MailboxDO, "stageObjects" | "queueObjectCleanup">,
 	keys: string[],
 	emailId: string,
 	file: Omit<StoredAttachment, "id" | "email_id" | "size">,
@@ -59,7 +59,7 @@ export async function putAttachment(
 
 export async function storeAttachments(
 	bucket: R2Bucket,
-	stub: DurableObjectStub<MailboxDO>,
+	stub: Pick<MailboxDO, "stageObjects" | "queueObjectCleanup">,
 	keys: string[],
 	emailId: string,
 	attachments: UploadAttachment[] = [],
@@ -77,7 +77,7 @@ export async function storeAttachments(
 	return results;
 }
 
-export async function cleanStagedObjects(stub: DurableObjectStub<MailboxDO>, keys: string[]) {
+export async function cleanStagedObjects(stub: Pick<MailboxDO, "stageObjects" | "queueObjectCleanup">, keys: string[]) {
 	if (!keys.length) return;
 	try {
 		await stub.queueObjectCleanup(keys);

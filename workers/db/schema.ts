@@ -13,6 +13,7 @@ export const folders = sqliteTable("folders", {
 
 export const emails = sqliteTable("emails", {
 	id: text("id").primaryKey(),
+	wake_at: integer("wake_at"),
 	folder_id: text("folder_id")
 		.notNull()
 		.references(() => folders.id, { onDelete: "cascade" }),

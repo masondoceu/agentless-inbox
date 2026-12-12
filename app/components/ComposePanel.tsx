@@ -6,6 +6,7 @@
 import { Banner, Button, Input, Loader } from "@cloudflare/kumo";
 import { FloppyDiskIcon, PaperPlaneTiltIcon, XIcon } from "@phosphor-icons/react";
 import { useParams } from "react-router";
+import TimePicker from "./TimePicker";
 import { useComposeForm } from "~/hooks/useComposeForm";
 import { sendWithKeyboard, useMailShortcuts } from "~/hooks/useMailShortcuts";
 import { RequestProblem } from "./Recovery";
@@ -121,10 +122,7 @@ export default function ComposePanel() {
 						<Button type="button" variant="ghost" size="sm" onClick={discard} disabled={isSending}>
 							Discard
 						</Button>
-						<div className="flex items-center gap-2">
-							<Button
-								type="button"
-								variant="secondary"
+						<div className="flex flex-wrap items-center gap-2"><Button type="button" variant="secondary"
 								size="sm"
 								loading={isSavingDraft}
 								disabled={isSending}
@@ -133,8 +131,8 @@ export default function ComposePanel() {
 							>
 								{isSavingDraft ? "Saving..." : "Save as Draft"}
 							</Button>
-							<Button
-								type="submit"
+							<TimePicker label="Send later" disabled={!initialized || uncertain || isSavingDraft || isSending || !canSend} onPick={at=>handleSend(undefined,closePanel,at)}/>
+							<Button type="submit"
 								variant="primary"
 								size="sm"
 								loading={isSending}

@@ -47,6 +47,7 @@ export function sendWithKeyboard(event: ReactKeyboardEvent<HTMLFormElement>) {
 	if (event.defaultPrevented || event.nativeEvent.isComposing || event.repeat || event.altKey || event.shiftKey
 		|| event.ctrlKey === event.metaKey || event.key !== "Enter") return;
 	const form = event.currentTarget;
+	if (!form.contains(event.target as Node)) return;
 	const send = form.querySelector<HTMLButtonElement>('button[type="submit"]:not(:disabled)');
 	event.preventDefault();
 	event.stopPropagation();

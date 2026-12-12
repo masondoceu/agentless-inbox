@@ -16,6 +16,7 @@ import {
 	stripHtml,
 } from "~/lib/utils";
 import { useForwardEmail, useReplyToEmail, useSaveDraft, useSendEmail } from "~/queries/emails";
+import { undoSeconds,useSubmissionNotice } from "~/components/TimePicker";
 import { useQueryClient } from "@tanstack/react-query";
 import { MAX_ATTACHMENTS, MAX_COMPOSE_BYTES, MAX_RECIPIENTS, encodedAttachmentSize } from "shared/mail-limits";
 import { parseRecipients, uniqueRecipients } from "shared/recipients";
@@ -412,8 +413,9 @@ export function useComposeForm(routeMailboxId?: string) {
 		}
 	};
 
-	const handleSend = async (event: FormEvent, onClose: () => void) => {
-		event.preventDefault();
+	const notifySend=useSubmissionNotice();
+	const handleSend = async (event: FormEvent|undefined, onClose: () => void,sendAt?:number) => {
+		event?.preventDefault();
 		if (sending.current || finishing.current || uncertain || !mailboxId || !mailbox || !initialized) return;
 		if (!canWriteMail(mailbox.role) || !activeIdentity) { setError("Choose an active sending identity."); return; }
 		if (!navigator.onLine) { setError("You’re offline. The message was not sent."); return; }
@@ -437,7 +439,7 @@ export function useComposeForm(routeMailboxId?: string) {
 				to, cc: cc.length ? cc : undefined, bcc: bcc.length ? bcc : undefined,
 				from: activeIdentity.email, identity_id: activeIdentity.id,
 				subject: fields.subject, html: fields.body, text: htmlToPlainText(fields.body),
-				draft_id: draftId, draft_revision: revision.current, request_id: draftId,
+				draft_id: draftId, draft_revision: revision.current, request_id: crypto.randomUUID(), send_at:sendAt, undo_seconds:sendAt?undefined:undoSeconds(),
 				...(externalReply ? { in_reply_to: externalReply.id, references: externalReply.references, thread_id: draftId } : {}),
 			};
 			if (lastSnapshot.current) {
@@ -450,7 +452,7 @@ export function useComposeForm(routeMailboxId?: string) {
 			else await sendMutation.mutateAsync({ mailboxId, email });
 			finishing.current = true;
 			await forgetDraft(mailboxId, draftId, journal).catch(() => {});
-			toast.add({ title: "Email accepted for sending" });
+			notifySend(mailboxId,email.request_id,email.undo_seconds,sendAt);
 			if (!disposed.current) onClose();
 		} catch (error) {
 			const unknown = submitted && (!(error instanceof ApiError) || error.status >= 500 && error.body.status !== "not_sent");

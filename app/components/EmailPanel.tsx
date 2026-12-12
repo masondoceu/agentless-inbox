@@ -3,6 +3,7 @@
 // Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
+import TimePicker,{undoSeconds,useSubmissionNotice} from "./TimePicker";
 import { useQueryClient } from "@tanstack/react-query";
 import { useKumoToastManager } from "@cloudflare/kumo";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -43,6 +44,7 @@ export default function EmailPanel({ emailId, origin, onClose, onCompose }: {
 	const { mailboxId: routeMailbox, folder } = useParams<{ mailboxId: string; folder: string }>();
 	const mailboxId = origin || routeMailbox;
 	const client = useQueryClient();
+	const notifySend=useSubmissionNotice();
 	const { data: email, error: emailError, refetch: refetchEmail } = useEmail(mailboxId, emailId);
 	const { data: threadRepliesRaw, error: threadError, refetch: refetchThread } = useThreadReplies(mailboxId, email?.thread_id);
 	const updateEmail = useUpdateEmail();
@@ -114,7 +116,7 @@ export default function EmailPanel({ emailId, origin, onClose, onCompose }: {
 		return nonDrafts.length > 0 ? nonDrafts[0] : email;
 	}, [allMessages, draftMessageIds, email]);
 
-	const moveToFolders = useMemo(() => { const cur = folder || email?.folder_id; return folders.filter((f) => f.id !== cur && f.id !== Folders.DRAFT); }, [folders, folder, email?.folder_id]);
+	const moveToFolders = useMemo(() => { const cur = folder || email?.folder_id; return folders.filter((f) => f.id !== cur && f.id !== Folders.SNOOZED && f.id !== Folders.DRAFT); }, [folders, folder, email?.folder_id]);
 
 	const actionError = (error: unknown) => toastManager.add({ title: requestProblem(error, "Could not update this message."), variant: "error" });
 	const toggleStar = () => { if (mailboxId && email) updateEmail.mutate({ mailboxId, id: email.id, data: { starred: !email.starred } }, { onError: actionError }); };
@@ -143,6 +145,7 @@ export default function EmailPanel({ emailId, origin, onClose, onCompose }: {
 	};
 
 	const handleEditDraft = (draftMsg?: Email) => {
+		if((draftMsg||email).queued) return;
 		const target = draftMsg || email;
 		if (target.in_reply_to) { startCompose({ mode: target.compose_mode || "reply", originalEmail: allMessages.find((msg) => msg.id === target.in_reply_to), draftEmail: target }); }
 		else { startCompose({ mode: "new", originalEmail: undefined, draftEmail: target }); }
@@ -179,7 +182,7 @@ export default function EmailPanel({ emailId, origin, onClose, onCompose }: {
 				subject: target.subject || "(no subject)",
 				html: target.body || "",
 				text: target.body ? target.body.replace(/<[^>]*>/g, "").trim() : "",
-				draft_id: target.id, draft_revision: target.draft_revision ?? 0, request_id: target.id,
+				draft_id: target.id, draft_revision: target.draft_revision ?? 0, request_id: crypto.randomUUID(),undo_seconds:undoSeconds(),
 				...(target.compose_mode === "new" && target.in_reply_to ? {
 					in_reply_to: target.in_reply_to, references: emailReferences(target), thread_id: target.thread_id,
 				} : {}),
@@ -187,7 +190,7 @@ export default function EmailPanel({ emailId, origin, onClose, onCompose }: {
 			if (target.in_reply_to && target.compose_mode === "forward") await forwardMut.mutateAsync({ mailboxId, emailId: target.in_reply_to, email: emailData });
 			else if (target.in_reply_to && target.compose_mode !== "new") await replyMut.mutateAsync({ mailboxId, emailId: target.in_reply_to, email: emailData });
 			else await sendEmailMut.mutateAsync({ mailboxId, email: emailData });
-			toastManager.add({ title: "Email accepted for sending" });
+			notifySend(mailboxId,emailData.request_id,emailData.undo_seconds);
 			if (isDraftFolder) closePanel();
 		} catch (err) {
 			const message = err instanceof ApiError ? err.message : "Sending could not be confirmed. Check Sent or the provider before sending again.";
@@ -200,12 +203,24 @@ export default function EmailPanel({ emailId, origin, onClose, onCompose }: {
 
 	return (
 		<div className="flex min-h-0 h-full flex-col">
+			{mailboxId && writable && (email.folder_id==="inbox" || email.folder_id===Folders.SNOOZED) &&
+				<div className="flex flex-wrap items-center gap-2 px-4 pt-2 text-sm">
+					<TimePicker label={email.folder_id==="inbox"?"Snooze":"Change time"} onPick={async wakeAt=>{
+						try{
+							await api.bulk(mailboxId,{ids:[email.id],threaded:false,action:"snooze",wakeAt});
+							closePanel();
+							await client.invalidateQueries();
+						}catch(e){actionError(e as Error)}
+					}}/>
+					{email.wake_at && <><span>{new Date(email.wake_at).toLocaleString()}</span>
+					<button onClick={()=>handleMove("inbox")}>Unsnooze</button></>}
+				</div>}
 			<EmailPanelToolbar
 				email={email}
 				mailboxId={mailboxId}
 				isDraftFolder={isDraftFolder}
 				isSending={isSending}
-				readOnly={!writable}
+				readOnly={!writable || email.queued}
 				moveToFolders={moveToFolders}
 				onBack={closePanel}
 				onSendDraft={() => handleSendDraft()}
@@ -263,9 +278,9 @@ export default function EmailPanel({ emailId, origin, onClose, onCompose }: {
 								isSending={isDraft ? isSending : false}
 								isExpanded={isExpanded(msg.id)}
 								onToggleExpand={() => toggleExpand(msg.id)}
-								onSendDraft={writable && isDraft ? () => handleSendDraft(msg) : undefined}
-								onEditDraft={writable && isDraft ? () => handleEditDraft(msg) : undefined}
-								onDeleteDraft={writable && isDraft ? () => handleDeleteDraft(msg) : undefined}
+								onSendDraft={writable && isDraft && !msg.queued ? () => handleSendDraft(msg) : undefined}
+								onEditDraft={writable && isDraft && !msg.queued ? () => handleEditDraft(msg) : undefined}
+								onDeleteDraft={writable && isDraft && !msg.queued ? () => handleDeleteDraft(msg) : undefined}
 								onViewSource={() => setSourceViewEmail(msg)}
 								onAddContact={writable ? () => setContactAddresses(correspondentAddresses(msg).filter((item) => item.email !== mailboxId)) : undefined}
 								onPreviewImage={(url, filename) =>

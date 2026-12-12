@@ -5,6 +5,7 @@
 
 import { Badge, Button, Dialog, Input, Tooltip } from "@cloudflare/kumo";
 import {
+	ClockIcon, CalendarIcon,
 	ArchiveIcon,
 	AddressBookIcon,
 	CaretLeftIcon,
@@ -28,6 +29,7 @@ import { useMailShortcuts } from "~/hooks/useMailShortcuts";
 import { canWriteMail, mailboxSegment } from "shared/identity";
 
 const FOLDER_ICONS: Record<string, React.ReactNode> = {
+	[Folders.SNOOZED]: <ClockIcon size={18} />,
 	[Folders.INBOX]: <TrayIcon size={18} weight="regular" />,
 	[Folders.SENT]: <PaperPlaneTiltIcon size={18} weight="regular" />,
 	[Folders.DRAFT]: <FileIcon size={18} weight="regular" />,
@@ -39,6 +41,7 @@ const FOLDER_ICONS: Record<string, React.ReactNode> = {
 
 const SYSTEM_FOLDER_LINKS = [
 	{ id: Folders.INBOX, label: "Inbox" },
+	{ id: Folders.SNOOZED, label: "Snoozed" },
 	{ id: Folders.SENT, label: "Sent" },
 	{ id: Folders.DRAFT, label: "Drafts" },
 	{ id: Folders.STARRED, label: "Starred" },
@@ -99,7 +102,7 @@ export default function Sidebar({ onCompose, settingsMailbox }: { onCompose?: ()
 	const [newFolderName, setNewFolderName] = useState("");
 	const compose = () => {
 		if (onCompose) onCompose();
-		else if (/\/(contacts|settings)$/.test(pathname)) openComposeModal();
+		else if (/\/(contacts|settings|scheduled|outbox)$/.test(pathname)) openComposeModal();
 		else startCompose();
 		closeSidebar();
 	};
@@ -195,6 +198,10 @@ export default function Sidebar({ onCompose, settingsMailbox }: { onCompose?: ()
 						onClick={handleNavClick}
 					/>
 				))}
+				{mailboxId && <>
+					<FolderLink to={"/mailbox/"+mailboxSegment(mailboxId)+"/outbox"} label="Outbox" icon={<TrayIcon size={18}/>} onClick={handleNavClick}/>
+					<FolderLink to={"/mailbox/"+mailboxSegment(mailboxId)+"/scheduled"} label="Scheduled" icon={<CalendarIcon size={18}/>} onClick={handleNavClick}/>
+				</>}
 				{mailboxId && <FolderLink to={`/mailbox/${encodeURIComponent(mailboxId)}/contacts`} icon={<AddressBookIcon size={18} />}
 					label="Contacts" onClick={handleNavClick} />}
 

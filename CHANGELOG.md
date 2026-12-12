@@ -1,5 +1,10 @@
 # Changelog
 
+## v107-indev.1 - Outbox Edition - 2026-12-12
+
+- Add mailbox queue, scheduling, cancellation, bounded retries and shared Snooze with migration `16_outbox`. See [Outbox](docs/outbox.md).
+- Stabilize Settings width and omit preview variables from build output. Add a reviewed source archive command.
+
 ## v106-indev.2 - Postmaster Edition - 2026-12-12
 
 - Diagnose missing or invalid Access settings in development. Document deliberate loopback authentication and isolated mail simulation.

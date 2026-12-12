@@ -1,8 +1,8 @@
 {
 	"_notice": "modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)",
 	"name": "agentless-inbox",
-	"version": "0.0.106-indev.2",
-	"edition": "Postmaster Edition",
+	"version": "0.0.107-indev.1",
+	"edition": "Outbox Edition",
 	"repository": "https://github.com/masondoceu/agentless-inbox",
 	"upstream": {
 		"name": "Agentic Inbox",
@@ -24,6 +24,7 @@
 		}
 	},
 	"scripts": {
+		"source": "node source.mjs",
 		"build": "react-router build",
 		"cf-typegen": "wrangler types",
 		"deploy": "npm run build && wrangler deploy",

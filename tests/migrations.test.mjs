@@ -7,7 +7,7 @@ import { transform } from "esbuild";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { mailboxUrl, startWorker } from "./worker-fixture.mjs";
 
-for (const [version, revisions] of [["v100", 8], ["v101-indev.1", 9], ["v102-indev.1", 10], ["v103-indev.1", 11], ["v104-indev.1", 12], ["v105-indev.2", 13], ["v106-indev.1", 14]]) {
+for (const [version, revisions] of [["v100", 8], ["v101-indev.1", 9], ["v102-indev.1", 10], ["v103-indev.1", 11], ["v104-indev.1", 12], ["v105-indev.2", 13], ["v106-indev.1", 14], ["v106-indev.2", 15]]) {
 test("upgrades a persisted " + version + " mailbox, preserving legacy messages and attachments", async (t) => {
 	const directory = await mkdtemp(path.join(os.tmpdir(), "agentless-migration-"));
 	t.after(async () => {
@@ -40,6 +40,9 @@ export class MailboxDO extends DurableObject {
 		if (${revisions} >= 12) {
 			this.ctx.storage.sql.exec("UPDATE emails SET has_original = 1 WHERE id = 'arrival'");
 			this.ctx.storage.sql.exec("INSERT INTO send_attempts (id, draft_id, started_at, active) VALUES ('uncertain-v104', 'draft-v101', ?, 0)", Date.now());
+		}
+		if (${revisions} === 15) {
+			this.ctx.storage.sql.exec("INSERT INTO rule_effects VALUES('old','legacy-token',?,NULL,'accepted','receipt')",Date.now());
 		}
 		if (${revisions} === 14) {
 			this.ctx.storage.sql.exec("INSERT INTO rule_effects VALUES('old','legacy-token',?,NULL,'uncertain')",Date.now());
@@ -143,6 +146,10 @@ export default { fetch() { return new Response(null, { status: 204 }); } };
 				const restored = await (await reopened.request(mailboxUrl(mailbox)+"/postmaster")).json();
 				assert.deepEqual(restored.config.blocked,["example.net"]);
 				assert.equal(restored.config.revision,1);
+			}
+			if(revisions===15){
+				assert.equal((await reopened.mailbox(mailbox).effectRows())[0].provider_id,"receipt");
+				assert.deepEqual(await reopened.mailbox(mailbox).listOutbox(),[]);
 			}
 			if(revisions===14){
 				const rows=await reopened.mailbox(mailbox).effectRows();
