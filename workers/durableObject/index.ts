@@ -3,7 +3,8 @@
 // Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-import { settings, save, processMail, runBatch, record, type Dispatch } from "./postmaster";
+import { identityRegistry } from "../identity";
+import { sendRateLimit, settings, save, processMail, runBatch, record, type Dispatch } from "./postmaster";
 import { fold, type Config, type Manual, type Run } from "../../shared/postmaster";
 import { DurableObject } from "cloudflare:workers";
 import { drizzle } from "drizzle-orm/durable-sqlite";
@@ -396,7 +397,7 @@ export class MailboxDO extends DurableObject<Env> {
 				if (draft?.folder_id !== Folders.DRAFT || (draft.identity_id || "primary") !== identity
 					|| (draft.identity_id && sender && draft.sender !== sender) || draft.draft_revision !== revision) return { status: "conflict" as const };
 			}
-			const limit = this.#sendRateLimit();
+			const limit = sendRateLimit(this.ctx.storage.sql);
 			if (limit) return { status: "limited" as const, error: limit };
 			const token = crypto.randomUUID();
 			this.ctx.storage.sql.exec("INSERT INTO send_attempts (id, draft_id, started_at, identity_id, actor_id, reservation) VALUES (?, ?, ?, ?, ?, ?)",
@@ -995,7 +996,7 @@ export class MailboxDO extends DurableObject<Env> {
 		const folders = sql.exec<{id:string; name:string; is_deletable:number}>("SELECT * FROM folders").toArray();
 		if (existing && !folders.some(f=>f.id===id && f.is_deletable)) return null;
 		if (!existing && folders.length >= 256) return null;
-		if (folders.some(f=>f.id!==id && (fold(f.id)===fold(name) || fold(f.name)===fold(name)))) return null;
+		if (folders.some(f=>f.id!==id && (fold(f.id)===fold(name) || fold(f.name)===fold(name))) || ["inbox","sent","trash","spam","archive","draft","drafts"].includes(fold(name))) return null;
 		if (existing) sql.exec("UPDATE folders SET name=? WHERE id=?",name,id);
 		else sql.exec("INSERT INTO folders VALUES(?,?,1)",id,name);
 		return {id,name};
@@ -1013,8 +1014,9 @@ export class MailboxDO extends DurableObject<Env> {
 		return this.ctx.storage.transactionSync(()=>this.#closed()?null:save(this.ctx.storage.sql,config,actor));
 	}
 
-	runRules(input: Manual) {
-		return this.ctx.storage.transactionSync(()=>this.#closed()?null:runBatch(this.ctx.storage.sql,input));
+	runRules(input: Manual, mailbox:string, user:string) {
+		return runBatch(this.ctx.storage,this.env.BUCKET,input,
+			async()=>await identityRegistry(this.env).role(user,mailbox)==="owner",()=>this.#closed());
 	}
 
 	runs(before: number) {
@@ -1026,10 +1028,10 @@ export class MailboxDO extends DurableObject<Env> {
 			this.ctx.storage.sql.exec("SELECT 1 FROM rule_effects WHERE token=? AND result='uncertain' AND EXISTS(SELECT 1 FROM emails WHERE id=? AND folder_id NOT IN ('trash','spam'))",token,message).toArray().length===1;
 	}
 
-	finishEffect(token: string, result: string) {
+	finishEffect(token: string, result: string, receipt: string | null) {
 		const sql = this.ctx.storage.sql;
-		sql.exec("UPDATE rule_effects SET result=? WHERE token=?",result,token);
-		sql.exec("UPDATE rule_runs SET result=? WHERE diagnostic=?",result,token);
+		sql.exec("UPDATE rule_effects SET result=?,provider_id=? WHERE token=? AND result='uncertain'",result,receipt,token);
+		sql.exec("UPDATE rule_runs SET result=?,provider_id=? WHERE diagnostic=? AND result='uncertain'",result,receipt,token);
 	}
 
 	async moveEmail(id: string, folderId: string) {
@@ -1189,36 +1191,9 @@ export class MailboxDO extends DurableObject<Env> {
 		return null;
 	}
 
-	// ── Rate limiting (raw SQL) ────────────────────────────────────
-
-	/**
-	 * Check if the mailbox has exceeded the send rate limit.
-	 * Limits: 20 emails per hour, 100 per day per mailbox.
-	 * Returns null if under limit, or an error message string if exceeded.
-	 */
-	#sendRateLimit(): string | null {
-		const hourRow = [...this.ctx.storage.sql.exec(
-			`SELECT COUNT(*) as cnt FROM send_attempts WHERE started_at >= ?`, Date.now() - 3_600_000,
-		)][0] as { cnt: number } | undefined;
-
-		if ((hourRow?.cnt ?? 0) >= 20) {
-			return "Rate limit exceeded: max 20 emails per hour per mailbox";
-		}
-
-		const dayRow = [...this.ctx.storage.sql.exec(
-			`SELECT COUNT(*) as cnt FROM send_attempts WHERE started_at >= ?`, Date.now() - 86_400_000,
-		)][0] as { cnt: number } | undefined;
-
-		if ((dayRow?.cnt ?? 0) >= 100) {
-			return "Rate limit exceeded: max 100 emails per day per mailbox";
-		}
-
-		return null;
-	}
-
 	// ── Email creation (Drizzle) ───────────────────────────────────
 
-	async createEmail(folder: string, email: EmailData, attachments: AttachmentData[]) {
+	async createEmail(folder: string, email: EmailData, attachments: AttachmentData[], ruleBody?:string) {
 		const sql = this.ctx.storage.sql;
 		const insert = (evaluate: boolean): Dispatch[] | null => this.ctx.storage.transactionSync(() => {
 			if (this.#closed()) throw new Error("Mailbox is being removed");
@@ -1227,7 +1202,7 @@ export class MailboxDO extends DurableObject<Env> {
 			if (!evaluate || !email.ingest_key) return [];
 			const config = settings(sql);
 			if (!config.rules.length && !config.vacation?.enabled && !config.blocked.length) return [];
-			return processMail(sql,config,email,attachments).dispatch;
+			return processMail(sql,config,email.external_body ? {...email,body:ruleBody ?? null}:email,attachments).dispatch;
 		});
 		try { return insert(true); }
 		catch {

@@ -246,13 +246,19 @@ test("owner creates a folder and a rule, previews and applies it on desktop and 
 		assert.ok(await page.evaluate(()=>document.body.scrollWidth<=innerWidth && [...document.querySelectorAll("fieldset")].every(f=>f.scrollWidth<=f.clientWidth+1)));
 		if(process.env.AGENTLESS_UI_SCREENSHOTS) await page.screenshot({path:process.env.AGENTLESS_UI_SCREENSHOTS+"/rules-"+width+".png"});
 	}
+	await page.getByPlaceholder("Address or domain").fill("JUNK.example.org");
+	await button("Block").click();
+	await page.getByText("junk.example.org",{exact:true}).waitFor();
 	await button("Save rules").click();
 	await button("Preview").click();
-	await page.getByText("Flight receipt · Tickets").waitFor();
+	await page.getByText("Flight receipt - Tickets").waitFor();
 	page.once("dialog",dialog=>dialog.accept());
 	const done=page.waitForResponse(res=>res.url().endsWith("/postmaster/run"));
 	await button("Apply batch").click();
 	assert.ok((await done).ok());
+	await page.getByText("Batch processed",{exact:true}).waitFor();
+	await page.getByText("Rule history",{exact:true}).click();
+	await page.getByText(/Flights - Tickets - completed/).first().waitFor();
 	const folders=await (await app.request(api+"/folders")).json();
 	const folder=folders.find(f=>f.name==="Tickets");
 	assert.equal(folder.unreadCount,1);

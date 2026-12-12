@@ -24,6 +24,7 @@ export async function dispatch(
 	env: Env,
 	box: string,
 	message: string,
+	smtpSender: string,
 	job: Dispatch,
 	subject: string,
 	sender: string,
@@ -34,9 +35,11 @@ export async function dispatch(
 	const { token, action, to, revision } = job;
 	const forward = action.type === "forward";
 	const allowed = policy(env);
+	let receipt: string | null = null;
 	let result = "failed: preparation";
 	try {
 		if (
+			configuredDomains(env).includes(smtpSender.split("@")[1]) ||
 			configuredDomains(env).includes(sender.split("@")[1]) ||
 			!z.email().max(254).safeParse(to).success ||
 			configuredDomains(env).includes(to.split("@")[1]) ||
@@ -77,7 +80,7 @@ export async function dispatch(
 			return;
 		}
 		result = "uncertain";
-		await sendEmail(env.EMAIL, {
+		const accepted = await sendEmail(env.EMAIL, {
 			to,
 			from: { email: identity.email, name: identity.name },
 			replyTo: identity.replyTo || undefined,
@@ -86,6 +89,7 @@ export async function dispatch(
 			text: forward ? "From: " + sender + "\n\n" + text : action.body,
 			attachments,
 		});
+		receipt = accepted.messageId;
 		result = "accepted";
 	} catch (error) {
 		if (
@@ -97,6 +101,6 @@ export async function dispatch(
 		)
 			result = "rejected";
 	} finally {
-		await stub.finishEffect(token, result);
+		await stub.finishEffect(token, result, receipt);
 	}
 }

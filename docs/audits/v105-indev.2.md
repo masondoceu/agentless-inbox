@@ -1,4 +1,4 @@
-# Auditoria da Identity Edition · v105-indev.2
+# Auditoria da Identity Edition - v105-indev.2
 
 ## Ponto de partida
 
@@ -8,33 +8,33 @@ Permaneciam pendentes a configuração dos serviços reais, a reconciliação ex
 
 ## Achados e correções
 
-### ID-01 · Alta · Concorrência em rascunhos compartilhados
+### ID-01 - Alta - Concorrência em rascunhos compartilhados
 
 Em `workers/durableObject/index.ts`, omitir a revisão retirava a condição de atualização. Um membro com uma cópia antiga podia sobrescrever uma edição posterior. A indev.1 aceitou a atualização sem revisão e devolveu 201 no teste. O envio e o descarte direto também aceitavam omissão. O Worker agora exige a revisão do rascunho existente nessas operações, inclusive quando seu valor é zero. A criação e a repetição do mesmo identificador de escrita continuam possíveis.
 
 O botão Send de `EmailPanel` relia o rascunho e substituía a versão que a pessoa tinha visto. Outra pessoa podia trocar o destinatário entre leitura e clique. O painel agora envia a versão exibida e o servidor responde 409 quando uma edição mais nova existe. As listas e o painel passam a revisão no descarte individual. A primeira correção ainda permitia que a consulta da conversa atualizasse o cache antes do clique. Uma execução completa passou e outra devolveu 202 em vez de 409. Com a resposta da conversa retida até a segunda gravação, a fixture registrou uma chamada ao provedor simulado. O painel agora guarda a primeira revisão de cada rascunho da seleção e bloqueia envio e descarte se o cache mudar. O teste no Edge libera a resposta atrasada, espera o corpo novo aparecer e verifica que o clique não envia e a versão mais nova permanece intacta. A exclusão em massa mantém a semântica própria de atuar sobre a seleção atual.
 
-### ID-02 · Alta · Reativação de remetente por realocação de alias
+### ID-02 - Alta - Reativação de remetente por realocação de alias
 
 Na indev.1, `IdentityDO` combinava a flag salva da identidade com os aliases ativos em cada consulta. Remover e recriar o alias na mesma caixa fazia o remetente voltar a ficar ativo sem decisão do Owner. O teste reproduziu a reativação no bundle anterior. Desativação, troca de endereço e remoção agora desligam o remetente associado e retiram sua preferência na mesma transação, com registro de auditoria. O endereço de uma identidade existente fica fixo. O Owner pode criar outra identidade. O envio de um rascunho com identidade registrada também confere o endereço salvo.
 
 A concessão original de um alias continua exclusiva da administração. O envio exige identidade ativa, papel com escrita, domínio configurado e nova conferência antes da chamada ao provedor. Endereços realocados antes da atualização exigem revisão do operador.
 
-### ID-03 · Média · Recibo atribuído a outra tentativa
+### ID-03 - Média - Recibo atribuído a outra tentativa
 
 Em uma caixa compartilhada, repetir uma chave de envio aceita com outro usuário devolvia 202 e o ID anterior. O teste reproduziu o falso sucesso, sem segunda chamada ao provedor. A reserva em `MailboxDO` agora compara ator e identidade antes de devolver o recibo. Um conflito devolve 409. Tentativas sem recibo permanecem incertas, inclusive as antigas que não registram autor. Não há reenvio automático. O cliente precisa continuar gerando chaves únicas por operação.
 
-### ID-04 · Alta · Revogação durante uma leitura
+### ID-04 - Alta - Revogação durante uma leitura
 
 A verificação inicial autorizava a operação inteira. Uma revogação enquanto o R2 preparava a resposta podia deixar passar o resultado anterior. O risco foi identificado no fluxo de `workers/app.ts` e confirmado como cenário de concorrência em fixture com uma barreira entre a leitura e a resposta. A revisão atual bloqueou o resultado com 409. O Worker confere a revisão do usuário ao concluir leituras sensíveis, inclusive exportações. Essa verificação acrescenta uma consulta ao registro central.
 
 Em `workers/routes/inboxes.ts`, o cursor agora inclui usuário e revisão no escopo, e cada grupo de escrita verifica o papel ao ser despachado. O cursor serve para paginação. As permissões continuam vindo do registro. O teste recusa o cursor de outra sessão. Não foi demonstrado vazamento prévio pelo cursor isolado.
 
-### ID-05 · Média · Conta e auditoria
+### ID-05 - Média - Conta e auditoria
 
 Em `workers/index.ts`, uma gravação sem ETag podia usar a versão mais nova sem que o editor a tivesse visto. A gravação da assinatura primária também ficava fora da auditoria das identidades. O Owner agora informa a versão observada. `IdentityDO` serializa a operação com as mudanças de permissões e de ciclo de vida, valida o papel e registra início e resultado. O teste verifica revisão ausente, assinatura malformada, conflito, correlação com o Worker e ausência do conteúdo no histórico. A importação de aliases legados também passou a gerar eventos.
 
-### ID-06 · Média · Configurações e composição
+### ID-06 - Média - Configurações e composição
 
 Em `settings-center.tsx`, um link para uma caixa removida ou sem permissão selecionava outra caixa. O seletor agora pede uma escolha. O teste usa um link indisponível, cancela a saída pelo teclado, aceita trocar de caixa e verifica o nome apresentado. A edição pendente recebe proteção de navegação. O papel Reader vê a conta sem controles de edição inertes. As duas vistas de permissões atualizam os respectivos caches. Os campos de criação usam a largura disponível a 390 px.
 

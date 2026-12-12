@@ -22,7 +22,7 @@ export async function startImageFixture(t) {
 	return { url: `http://127.0.0.1:${server.address().port}/pixel.png`, get count() { return count; } };
 }
 
-export async function startWorker({ automation = false, legacyDirectory, explicitOwners = false, bootstrapSubject = "fixture-admin", sourceUrl = "https://sources.example.test/inbox.tar.gz" } = {}) {
+export async function startWorker({ missingAccess = false, automation = false, legacyDirectory, explicitOwners = false, bootstrapSubject = "fixture-admin", sourceUrl = "https://sources.example.test/inbox.tar.gz" } = {}) {
 	const directory = path.join(build, "server");
 	const { main, vars, compatibility_date, compatibility_flags } = JSON.parse(readFileSync(path.join(directory, "wrangler.json"), "utf8"));
 	const files = readdirSync(directory, { recursive: true }).filter((file) => /\.m?js$/.test(file));
@@ -55,6 +55,10 @@ export class IdentityDO extends BaseIdentity {
 	}
 }
 export class MailboxDO extends BaseMailbox {
+	seedUsage(count, age=0) {
+		for(let i=0;i<count;i++) this.ctx.storage.sql.exec("INSERT INTO send_attempts (id,started_at,active) VALUES(?,?,0)",crypto.randomUUID(),Date.now()-age);
+	}
+	effectRows(){return this.ctx.storage.sql.exec("SELECT token,provider_id,result FROM rule_effects").toArray();}
 	damageRules() { this.ctx.storage.sql.exec("INSERT OR REPLACE INTO postmaster VALUES(1, 'invalid')"); }
 	constructor(ctx, env) {
 		const bucket = new Proxy(env.BUCKET, { get(target, key) {
@@ -64,9 +68,14 @@ export class MailboxDO extends BaseMailbox {
 				}
 				return target.delete(names);
 			};
-			if (key === "get") return async (name) => {
+			if (key === "get") return async (name,options) => {
+				if(name.endsWith("/body") && await target.head("fixture/pause-body")){
+					await target.put("fixture/reading-body","yes");
+					const until=Date.now()+15000;
+					while(await target.head("fixture/pause-body") && Date.now()<until) await new Promise(resolve=>setTimeout(resolve,25));
+				}
 				if (name.endsWith("/body") && await target.head("fixture/deny-body-read")) throw new Error("Fixture body unavailable");
-				return target.get(name);
+				return target.get(name,options);
 			};
 			const value = Reflect.get(target, key);
 			return typeof value === "function" ? value.bind(target) : value;
@@ -157,7 +166,7 @@ export default {
 			...files.map((file) => ({ type: "ESModule", path: path.join(directory, file), contents: readFileSync(path.join(directory, file), "utf8") })),
 		],
 		compatibilityDate: compatibility_date, compatibilityFlags: compatibility_flags,
-		bindings: { ...vars, ...(automation ? {AUTO_REPLIES:"true",FORWARD_RECIPIENTS:"copy@example.net"}:{}), SOURCE_URL: sourceUrl, POLICY_AUD: audience, TEAM_DOMAIN: issuer, BOOTSTRAP_ADMIN_SUB: bootstrapSubject,
+		bindings: { ...vars, ...(automation ? {AUTO_REPLIES:"true",FORWARD_RECIPIENTS:"copy@example.net"}:{}), SOURCE_URL: sourceUrl, POLICY_AUD: missingAccess ? "" : audience, TEAM_DOMAIN: missingAccess ? "" : issuer, ...(missingAccess ? {LOCAL_AUTH:"1"} : {}), BOOTSTRAP_ADMIN_SUB: bootstrapSubject,
 			EMAIL_ALIASES: { "alias@example.com": "one@example.com" } },
 		durableObjects: { MAILBOX: { className: "MailboxDO", useSQLite: true }, IDENTITY: { className: "IdentityDO", useSQLite: true } },
 		r2Buckets: ["BUCKET"], email: { send_email: [{ name: "EMAIL" }] },

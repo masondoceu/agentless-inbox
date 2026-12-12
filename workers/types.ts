@@ -3,7 +3,7 @@
 // Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-export interface Env extends Cloudflare.Env {
+export interface Env extends Omit<Cloudflare.Env, "LOCAL_AUTH" | "BOOTSTRAP_ADMIN_SUB" | "AUTO_REPLIES" | "FORWARD_RECIPIENTS" | "SOURCE_URL"> {
 	POLICY_AUD: string;
 	TEAM_DOMAIN: string;
 	BOOTSTRAP_ADMIN_SUB?: string;

@@ -38,5 +38,5 @@ export function recoveryDocument(id: string, kind: "fatal" | "expired" | "signin
 	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 	<title>${appName}</title><script>${initialAppearance}</script><style>body{margin:0}${recoveryStyles}</style></head>
 	<body><main class="qod-recovery"><section><strong>${appName}</strong><h1>${title}</h1>
-	<nav>${kind === "denied" ? "" : '<a href="">Reload</a>'}<a href="/">Go to mailboxes</a></nav><small>${revision} · ${diagnosticId(id)}</small></section></main></body></html>`;
+	<nav>${kind === "denied" ? "" : '<a href="">Reload</a>'}<a href="/">Go to mailboxes</a></nav><small>${revision} - ${diagnosticId(id)}</small></section></main></body></html>`;
 }

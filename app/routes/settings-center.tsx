@@ -179,7 +179,7 @@ function Users() {
 	return <Panel title="Users">
 		{query.data.users.map((user) => <div key={user.id} className={row}>
 			<div className="min-w-0 break-all"><span className="font-medium">{user.name}</span> <span className="text-kumo-subtle">{user.email}</span></div>
-			<div className="flex items-center gap-2"><span>{label(user.status)}{user.admin ? " · Administrator" : ""}</span>
+			<div className="flex items-center gap-2"><span>{label(user.status)}{user.admin ? " - Administrator" : ""}</span>
 				<Button size="sm" variant="secondary" disabled={!!editing || action.isPending} onClick={() => setEditing(user)}>Edit</Button></div>
 		</div>)}
 		{editing && <form data-unsaved inert={action.isPending} className="space-y-3 border-t border-kumo-line pt-3" onSubmit={(event) => {
@@ -231,7 +231,7 @@ function MailboxAdmin() {
 			<label className="flex flex-wrap items-center gap-2 text-sm">Manage mailbox
 				<select className={select} aria-label="Manage mailbox" value={current?.id || ""} disabled={action.isPending} onChange={(event) => { if (canSwitch()) setSelected(event.target.value); }}>
 					<option value="">Select mailbox</option>
-					{query.data.map(({ id, owners }) => <option key={id} value={id}>{id}{owners ? "" : " · Unassigned"}</option>)}
+					{query.data.map(({ id, owners }) => <option key={id} value={id}>{id}{owners ? "" : " - Unassigned"}</option>)}
 				</select>
 			</label>
 			{current && <Button variant="secondary" disabled={action.isPending} onClick={() => {
@@ -260,9 +260,9 @@ function AuditLog() {
 	return <Panel title="Audit log">
 		{!query.data.entries.length && <p className="text-sm text-kumo-subtle">No audit entries</p>}
 		{query.data.entries.map((entry) => <div key={entry.id} className={row}>
-			<div className="min-w-0 break-all"><p>{entry.operation} · {entry.result}</p><p className="text-kumo-subtle">{entry.resource}</p></div>
+			<div className="min-w-0 break-all"><p>{entry.operation} - {entry.result}</p><p className="text-kumo-subtle">{entry.resource}</p></div>
 			<time dateTime={new Date(entry.at).toISOString()}>{new Date(entry.at).toLocaleString()}</time>
-			<details className="w-full text-kumo-subtle"><summary>Details</summary><p className="break-all">{entry.actor} · {entry.request_id}</p></details>
+			<details className="w-full text-kumo-subtle"><summary>Details</summary><p className="break-all">{entry.actor} - {entry.request_id}</p></details>
 		</div>)}
 		<div className="flex gap-2">
 			{before && <Button variant="secondary" onClick={() => setBefore(undefined)}>Latest</Button>}

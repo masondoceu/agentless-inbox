@@ -372,8 +372,8 @@ app.put(rulesPath, async c=>{
 app.get(rulesPath + "/runs",async c=>c.json(await c.var.mailboxStub.runs(z.coerce.number().int().positive().parse(c.req.query("before") || Number.MAX_SAFE_INTEGER))));
 app.post(rulesPath + "/run",async c=>{
 	const input = manualSchema.parse(await c.req.json());
-	const batch = await c.var.mailboxStub.runRules(input);
-	return batch ? c.json(batch) : c.json({error:"Rules changed."},409);
+	const batch = await c.var.mailboxStub.runRules(input,c.var.mailboxId,c.var.session.id);
+	return batch ? c.json(batch) : c.json({error:"Mail or rules changed. Preview again."},409);
 });
 
 // -- Search ---------------------------------------------------------

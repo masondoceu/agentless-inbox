@@ -1,5 +1,5 @@
 import { dispatch } from "./automatic";
-import { plain } from "../durableObject/postmaster";
+import { MAX_RULE_BODY, plain } from "../durableObject/postmaster";
 import PostalMime from "postal-mime";
 import { MAX_BODY_BYTES, MAX_MIME_BYTES } from "../../shared/mail-limits";
 import { Folders } from "../../shared/folders";
@@ -94,18 +94,18 @@ export async function ingestMime(bytes: Uint8Array<ArrayBuffer>, mailboxId: stri
 			}, content));
 		}
 		const inserted = await stub.createEmail(Folders.INBOX, {
-			id, subject, sender, smtp_sender: smtpSender, raw_size: bytes.byteLength, recipient: addresses(parsed.to) || envelope || mailboxId,
+			id, subject, sender, smtp_sender: envelope ? smtpSender : null, raw_size: bytes.byteLength, recipient: addresses(parsed.to) || envelope || mailboxId,
 			cc: addresses(parsed.cc) || null, bcc: addresses(parsed.bcc) || null,
 			date: new Date().toISOString(), body: externalBody ? body.slice(0, 300) : body,
 			in_reply_to: inReplyTo, email_references: ids.length ? JSON.stringify(ids) : null,
 			thread_id: threadId, message_id: messageIds(parsed.messageId)[0] || null,
 			raw_headers: headers, external_body: Number(externalBody), has_original: 1, ingest_key: ingestKey, envelope_to: envelope,
-		}, attachments);
+		}, attachments, externalBody && body.length<=MAX_RULE_BODY && new TextEncoder().encode(body).length<=MAX_RULE_BODY ? body : undefined);
 		if (inserted) {
 			const deliver = async () => {
 				for (const job of inserted) {
 					try {
-						await dispatch(env,mailboxId,id,job,subject,sender,parsed.text || (body.length > 256000 ? body : plain(body,256000)),attachments);
+						await dispatch(env,mailboxId,id,smtpSender,job,subject,sender,parsed.text || (body.length > 256000 ? body : plain(body,256000)),attachments);
 					} catch { console.error("Automation result unavailable",job.token); }
 				}
 			};

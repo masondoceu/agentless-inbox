@@ -1,3 +1,4 @@
+import { bodyKey } from "../lib/attachments";
 import { addressParser } from "postal-mime";
 import {
 	fold,
@@ -14,7 +15,7 @@ type Message = {
 	sender: string;
 	recipient: string;
 	subject: string;
-	body: string;
+	body: string | null;
 	raw_headers?: string | null;
 	envelope_to?: string | null;
 	cc?: string | null;
@@ -25,6 +26,7 @@ type Message = {
 type FileInfo = { filename: string; mimetype: string };
 type Entry = Pick<Rule, "id" | "revision">;
 export type Dispatch = { token: string; action: Effect; to: string; revision: number };
+export const MAX_RULE_BODY = 2 * 1024 * 1024;
 const day = 86400000;
 
 export function settings(sql: SqlStorage): Config {
@@ -82,7 +84,11 @@ export function record(
 		result,
 		diagnostic,
 	);
-	sql.exec("DELETE FROM rule_runs WHERE id <= last_insert_rowid()-2000");
+	if (source === "settings" || result === "failed") trimRuns(sql);
+}
+
+function trimRuns(sql: SqlStorage) {
+	sql.exec("DELETE FROM rule_runs WHERE id <= (SELECT MAX(id)-2000 FROM rule_runs)");
 }
 
 function facts(m: Message, files: FileInfo[]) {
@@ -97,38 +103,73 @@ function facts(m: Message, files: FileInfo[]) {
 		if (!headers.has(key)) headers.set(key, []);
 		headers.get(key)!.push(line.slice(i + 1).trim());
 	}
-	const addresses = (key: string, fallback?: string | null) =>
-		headers.has(key)
-			? addressParser(headers.get(key)!.join(",").slice(0, 8192), { flatten: true })
-					.map((a) => a.address || "")
-					.filter(Boolean)
-			: fallback?.split(", ") || [];
-	const to = addresses("to", m.envelope_to ? null : m.recipient);
-	const cc = addresses("cc", m.cc);
-	const one = (s?: string | null) => (s ? [s] : []);
+	const incomplete = new Set<string>();
+	const addresses = (key: string) => {
+		const raw = headers.get(key)?.join(",");
+		if (raw === undefined) return [];
+		if (!raw.trim()) return [""];
+		if (raw.length <= 8192) {
+			const parsed = addressParser(raw, { flatten: true }).flatMap((a) => (a.address ? [a.address] : []));
+			if (parsed.length) return parsed;
+		}
+		incomplete.add(key);
+		return [];
+	};
+	const to = addresses("to");
+	const cc = addresses("cc");
+	const one = (value?: string | null) => (value == null ? [] : [value]);
+	const knownHeaders = m.raw_headers != null && m.raw_headers.length <= 131072;
 	const values = {
-		envelopeFrom: one(m.smtp_sender),
+		envelopeFrom: m.envelope_to == null ? undefined : one(m.smtp_sender),
 		envelopeTo: one(m.envelope_to),
-		from: one(m.sender),
+		from: m.sender ? [m.sender] : headers.has("from") ? [""] : [],
 		domain: one(m.sender?.split("@")[1]),
 		recipient: [...to, ...cc],
 		to,
 		cc,
 		replyTo: addresses("reply-to"),
-		subject: one(m.subject),
-		body: one(plain(m.body || "")),
-		size: m.raw_size ? [String(m.raw_size)] : [],
+		subject: m.subject ? [m.subject] : headers.has("subject") ? [""] : [],
+		size: one(m.raw_size?.toString()),
 		attachments: files.length ? ["yes"] : [],
 		filename: files.map((f) => f.filename),
 		mime: files.map((f) => f.mimetype),
 	};
-	function matches(c: Rule["conditions"][number]) {
-		const list = c.field === "header" ? headers.get(fold(c.header!)) || [] : values[c.field];
-		if (c.op === "exists") return !!list.length;
-		if (c.op === "missing") return !list.length;
+	const cache = new Map<string, string[]>();
+	const answers = new Map<string, boolean | undefined>();
+	let remaining = 16 * 1024 * 1024;
+	function evaluate(c: Rule["conditions"][number]): boolean | undefined {
+		const field = c.field;
+		const header = field === "header" ? fold(c.header!) : "";
+		if (
+			(field === "envelopeFrom" && (m.smtp_sender == null || !m.envelope_to)) ||
+			(field === "envelopeTo" && !m.envelope_to) ||
+			(field === "size" && m.raw_size == null) ||
+			(field === "body" && m.body == null) ||
+			(["to", "cc", "replyTo", "recipient", "header"].includes(field) && !knownHeaders) ||
+			(["from", "domain"].includes(field) && !m.sender && !knownHeaders) ||
+			(field === "subject" && !m.subject && !knownHeaders) ||
+			(field === "recipient" && (incomplete.has("to") || incomplete.has("cc"))) ||
+			incomplete.has(field === "replyTo" ? "reply-to" : field)
+		)
+			return undefined;
+		const key = field + ":" + header;
+		let list = cache.get(key);
+		if (!list) {
+			const raw =
+				field === "body"
+					? [plain(m.body!, MAX_RULE_BODY)]
+					: field === "header"
+						? headers.get(header) || []
+						: values[field]!;
+			list = raw.map(fold);
+			cache.set(key, list);
+		}
+		if (c.op === "exists") return list.length > 0;
+		if (c.op === "missing") return list.length === 0;
+		if (!list.length) return false;
+		if (field === "body" && (remaining -= list[0].length) < 0) return undefined;
 		const term = fold(c.value!);
-		const found = list.some((item) => {
-			const value = fold(item);
+		const found = list.some((value) => {
 			switch (c.op) {
 				case "gt":
 					return Number(value) > Number(term);
@@ -147,6 +188,11 @@ function facts(m: Message, files: FileInfo[]) {
 		});
 		return c.op === "ne" || c.op === "excludes" ? !found : found;
 	}
+	function matches(c: Rule["conditions"][number]) {
+		const key = JSON.stringify(c);
+		if (!answers.has(key)) answers.set(key, evaluate(c));
+		return answers.get(key);
+	}
 	const automated =
 		[...headers.keys()].some(
 			(k) =>
@@ -158,6 +204,9 @@ function facts(m: Message, files: FileInfo[]) {
 					"x-agentless-loop",
 					"x-loop",
 					"x-forwarded-to",
+					"x-forwarded-for",
+					"x-auto-reply",
+					"x-mailing-list",
 					"x-autoreply",
 					"x-autorespond",
 				].includes(k),
@@ -179,6 +228,24 @@ export function plain(body: string, limit = 65536) {
 		.trim();
 }
 
+export function sendRateLimit(sql: SqlStorage, automatic = false) {
+	const now = Date.now();
+	const { hourly, daily, automations } = sql
+		.exec<{ hourly: number; daily: number; automations: number }>(
+			`
+		SELECT COUNT(*) FILTER(WHERE at>=?1) hourly, COUNT(*) daily, COUNT(*) FILTER(WHERE auto=1) automations
+		FROM (SELECT started_at at,0 auto FROM send_attempts WHERE started_at>=?2
+			UNION ALL SELECT at,1 auto FROM rule_effects WHERE at>=?2)`,
+			now - 3600000,
+			now - day,
+		)
+		.one();
+	if (hourly >= 20) return "Rate limit exceeded: max 20 emails per hour per mailbox";
+	if (daily >= 100) return "Rate limit exceeded: max 100 emails per day per mailbox";
+	if (automatic && automations >= 50) return "daily automation limit";
+	return null;
+}
+
 function reserve(sql: SqlStorage, m: Message, a: Effect, token: string) {
 	const now = Date.now();
 	const to = a.type === "reply" ? m.smtp_sender! : a.to;
@@ -191,10 +258,10 @@ function reserve(sql: SqlStorage, m: Message, a: Effect, token: string) {
 			.length
 	)
 		return "interval";
-	if (sql.exec<{ n: number }>("SELECT count(*) n FROM rule_effects WHERE at>?", now - day).one().n >= 50)
-		return "daily limit";
+	const limit = sendRateLimit(sql, true);
+	if (limit) return limit;
 	sql.exec(
-		"INSERT INTO rule_effects VALUES(?,?,?,?,'uncertain')",
+		"INSERT INTO rule_effects(key,token,at,recipient,result) VALUES(?,?,?,?,'uncertain')",
 		key,
 		token,
 		now,
@@ -211,8 +278,15 @@ export function processMail(sql: SqlStorage, config: Config, m: Message, files: 
 	const pending: { entry: Entry; action: Effect }[] = [];
 	const dispatch: Dispatch[] = [];
 	const actions: string[] = [];
+	let uncertain = false;
+	const assignments = new Map<string, { entry: Entry; action: string }>();
+	function assign(key: string, entry: Entry, action: string) {
+		const prior = assignments.get(key);
+		if (prior) log(prior.entry, prior.action, "superseded");
+		assignments.set(key, { entry, action });
+	}
 	const log = (entry: Entry, action: string, result: string, token?: string) => {
-		actions.push(action + (result === "completed" ? "" : " · " + result));
+		actions.push(action + (result === "completed" ? "" : " - " + result));
 		if (!manual?.preview) record(sql, source, entry, m.id, action, result, token);
 	};
 	const listed = (items: string[]) =>
@@ -220,7 +294,19 @@ export function processMail(sql: SqlStorage, config: Config, m: Message, files: 
 	const blocked = !manual && !listed(config.safe) && listed(config.blocked);
 	for (const r of config.rules) {
 		if (!r.enabled || (manual?.rule && manual.rule !== r.id)) continue;
-		if (!(r.any ? r.conditions.some(matches) : r.conditions.every(matches))) continue;
+		let unknown = false;
+		const decisive = r.conditions.some((c) => {
+			const outcome = matches(c);
+			if (outcome === undefined) unknown = true;
+			return outcome === r.any;
+		});
+		if (!decisive && unknown) {
+			log(r, "evaluate", "inconclusive");
+			uncertain = true;
+			if (r.stop) break;
+			continue;
+		}
+		if (decisive !== r.any) continue;
 		for (const a of r.actions) {
 			switch (a.type) {
 				case "move":
@@ -247,13 +333,21 @@ export function processMail(sql: SqlStorage, config: Config, m: Message, files: 
 					pending.push({ entry: r, action: a });
 					continue;
 			}
-			log(r, a.type === "move" ? "move " + a.folder : a.type, "completed");
+			assign(
+				a.type === "read" || a.type === "unread"
+					? "read"
+					: a.type === "star" || a.type === "unstar"
+						? "star"
+						: "folder",
+				r,
+				a.type === "move" ? "move " + a.folder : a.type,
+			);
 		}
 		if (r.stop) break;
 	}
 	if (blocked) {
 		changes.folder = "spam";
-		log({ id: "blocked", revision: config.revision }, "spam", "completed");
+		assign("folder", { id: "blocked", revision: config.revision }, "spam");
 	}
 	if (!manual?.preview && Object.keys(changes).length) {
 		sql.exec(
@@ -267,6 +361,7 @@ export function processMail(sql: SqlStorage, config: Config, m: Message, files: 
 	if (!manual && (changes.read === 1 || (changes.folder && changes.folder !== "inbox"))) {
 		sql.exec("DELETE FROM mail_arrivals WHERE email_id=?", m.id);
 	}
+	for (const { entry, action } of assignments.values()) log(entry, action, "completed");
 	const v = config.vacation;
 	if (!manual && v?.enabled && (v.start === null || now >= v.start) && (v.end === null || now < v.end)) {
 		pending.push({ entry: { id: "vacation", revision: config.revision }, action: { type: "reply", ...v } });
@@ -276,49 +371,91 @@ export function processMail(sql: SqlStorage, config: Config, m: Message, files: 
 		const from = m.smtp_sender || "";
 		const reason = manual
 			? "manual"
-			: automated || !from || /^(mailer-daemon|postmaster|no-?reply|bounce)([+@-])/i.test(from)
-				? "automated"
-				: changes.folder === "spam" || changes.folder === "trash"
-					? "filtered"
-					: a.type === "reply" && (!direct || from !== m.sender)
-						? "indirect"
-						: dispatch.some((d) => d.action.type === a.type)
-							? "limit"
-							: reserve(sql, m, a, token);
+			: uncertain
+				? "inconclusive"
+				: automated || !from || /^(mailer-daemon|postmaster|no-?reply|bounce)([+@-])/i.test(from)
+					? "automated"
+					: changes.folder === "spam" || changes.folder === "trash"
+						? "filtered"
+						: a.type === "reply" && (!direct || from !== m.sender)
+							? "indirect"
+							: dispatch.some((d) => d.action.type === a.type)
+								? "limit"
+								: reserve(sql, m, a, token);
 		log(entry, a.type, reason ? "skipped: " + reason : "uncertain", token);
 		if (!reason)
 			dispatch.push({ action: a, token, to: a.type === "reply" ? from : a.to, revision: config.revision });
 	}
+	if (!manual?.preview && actions.length) trimRuns(sql);
 	return { dispatch, actions };
 }
 
-export function runBatch(sql: SqlStorage, input: Manual): Preview | null {
+function activity(sql: SqlStorage) {
+	return sql.exec<{ revision: number }>("SELECT revision FROM mailbox_activity WHERE id=1").one().revision;
+}
+
+export async function runBatch(
+	storage: DurableObjectStorage,
+	bucket: R2Bucket,
+	input: Manual,
+	authorized: () => Promise<boolean>,
+	closed: () => boolean,
+): Promise<Preview | null> {
+	const sql = storage.sql;
+	const version = activity(sql);
 	const config = settings(sql);
-	if (config.revision !== input.revision || (input.rule && !config.rules.some((r) => r.id === input.rule)))
+	const rules = config.rules.filter((r) => r.enabled && (!input.rule || r.id === input.rule));
+	if (
+		closed() ||
+		config.revision !== input.revision ||
+		(input.rule && !rules.length) ||
+		(input.version !== undefined && input.version !== version)
+	)
 		return null;
 	const ids = input.ids;
 	const page = sql
-		.exec<{ id: string; cursor: number }>(
-			"SELECT id,rowid AS cursor FROM emails WHERE rowid>? AND folder_id NOT IN ('draft','sent') AND " +
+		.exec<{ id: string; cursor: number; external_body: number }>(
+			"SELECT id,rowid AS cursor,external_body FROM emails WHERE rowid>? AND folder_id NOT IN ('draft','sent') AND " +
 				(ids ? "id IN (SELECT value FROM json_each(?))" : "folder_id=?") +
 				" ORDER BY rowid LIMIT 11",
 			input.after || 0,
 			ids ? JSON.stringify(ids) : input.folder!,
 		)
 		.toArray();
-	const rows: Preview["rows"] = [];
-	for (const { id } of page.slice(0, 10)) {
-		const m = sql
-			.exec<Message>(
-				"SELECT id,sender,subject,recipient,cc,raw_headers,envelope_to,smtp_sender,raw_size,substr(body,1,65536) AS body FROM emails WHERE id=?",
-				id,
-			)
-			.one();
-		const files = sql
-			.exec<FileInfo>("SELECT filename,mimetype FROM attachments WHERE email_id=? LIMIT 100", id)
-			.toArray();
-		const { actions } = processMail(sql, config, m, files, input);
-		if (actions.length) rows.push({ id, subject: m.subject, actions });
+	const bodies = new Map<string, string>();
+	const useBody = rules.some((r) => r.conditions.some((c) => c.field === "body"));
+	if (useBody) {
+		for (const row of page.slice(0, 10)) {
+			if (!row.external_body) continue;
+			try {
+				const obj = await bucket.get(bodyKey(row.id), { range: { offset: 0, length: MAX_RULE_BODY } });
+				if (obj && obj.size <= MAX_RULE_BODY) bodies.set(row.id, await obj.text());
+				else await obj?.body.cancel();
+			} catch {
+				continue;
+			}
+		}
 	}
-	return { rows, next: page.length > 10 ? page[9].cursor : null };
+	if (!(await authorized())) return null;
+	return storage.transactionSync(() => {
+		if (closed() || version !== activity(sql) || settings(sql).revision !== input.revision) return null;
+		const rows: Preview["rows"] = [];
+		for (const { id, external_body } of page.slice(0, 10)) {
+			const m = sql
+				.exec<Message>(
+					"SELECT id,sender,subject,recipient,cc,raw_headers,envelope_to,smtp_sender,raw_size," +
+						(useBody && !external_body ? "body" : "NULL AS body") +
+						" FROM emails WHERE id=?",
+					id,
+				)
+				.one();
+			if (external_body) m.body = bodies.get(id) ?? null;
+			const files = sql
+				.exec<FileInfo>("SELECT filename,mimetype FROM attachments WHERE email_id=? LIMIT 100", id)
+				.toArray();
+			const { actions } = processMail(sql, config, m, files, input);
+			if (actions.length) rows.push({ id, subject: m.subject, actions });
+		}
+		return { rows, version: activity(sql), next: page.length > 10 ? page[9].cursor : null };
+	});
 }

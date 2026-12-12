@@ -34,6 +34,10 @@ Roles combine when an administrator receives an explicit mailbox grant. The admi
 
 Role changes use a mailbox permission revision to detect competing edits. Revocation applies on subsequent authorization checks. The browser rechecks the session on focus, reconnect and a periodic poll, and discards the old in-memory view when the user or their access revision changes. A different user starts from the mailbox directory. Sensitive API reads check the access revision again before returning a successful response. Unified cursors are scoped to the same principal and revision. A batch checks write access for each mailbox at dispatch. The final check cannot cancel a response already streaming or an operation already dispatched. A completed operation or mail accepted by the provider remains completed. This mechanism cannot retract copies previously exported or shown.
 
+## Upgrade from v106-indev.1
+
+Keep all namespaces and update the client and Worker together. The mailbox opens with migration `15_rule_receipts`. Old attempts keep their status without a fabricated receipt. Review automations before enabling them and after ownership changes. Manual and automatic attempts now share the mailbox's sending budget. [Rules and recovery](postmaster.md)
+
 ## Upgrade from v105-indev.2
 
 Review the [Postmaster migration and deployment policies](postmaster.md). Automatic sending is disabled by default. Keep the previous namespaces and bucket.
@@ -69,4 +73,4 @@ Administrators can page through the latest 10,000 administrative events. The reg
 
 Visual preferences are shared by the local browser profile. Recovery journals, notification choices and arrival cursors use user-specific keys. Separate browser profiles are still useful on machines shared by multiple people because anyone with access to the same operating-system account can inspect its browser files.
 
-The account and identity arrangement follows the functional model documented by Thunderbird, and the shared Settings entry point follows the category navigation familiar to Outlook users. [Thunderbird identities](https://support.mozilla.org/en-US/kb/using-identities) · [Outlook account and signature settings](https://support.microsoft.com/en-gb/outlook/mail/how-to-add-and-change-an-email-signature-in-outlook)
+The account and identity arrangement follows the functional model documented by Thunderbird, and the shared Settings entry point follows the category navigation familiar to Outlook users. [Thunderbird identities](https://support.mozilla.org/en-US/kb/using-identities) - [Outlook account and signature settings](https://support.microsoft.com/en-gb/outlook/mail/how-to-add-and-change-an-email-signature-in-outlook)

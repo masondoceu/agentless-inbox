@@ -79,26 +79,41 @@ test("uncertain copies remain reserved after deletion, restart and identical red
 		await app.close();
 		if (dirname(directory) === tmpdir()) await rm(directory, { recursive: true, force: true });
 	});
-	const deliver = () => app.request("/__receive", {
-		method: "POST", body: mime(),
-		headers: { "x-fixture-from": "sender@example.net", "x-fixture-recipient": box,
-			"x-fixture-send": "unknown", "x-fixture-attempt": "reserved" },
-	});
-	assert.equal((await app.request("/api/v1/mailboxes", { method: "POST", json: { name: "One", email: box } })).status, 201);
+	const deliver = () =>
+		app.request("/__receive", {
+			method: "POST",
+			body: mime(),
+			headers: {
+				"x-fixture-from": "sender@example.net",
+				"x-fixture-recipient": box,
+				"x-fixture-send": "unknown",
+				"x-fixture-attempt": "reserved",
+			},
+		});
+	assert.equal(
+		(await app.request("/api/v1/mailboxes", { method: "POST", json: { name: "One", email: box } })).status,
+		201,
+	);
 	const rules = config(rule([forward]));
 	assert.equal((await app.request(path + "/postmaster", { method: "PUT", json: rules })).status, 200);
 	assert.equal((await deliver()).status, 204);
 	const [message] = (await (await app.request(path + "/emails?folder=inbox")).json()).emails;
 	for (const folder of ["inbox", "trash"]) {
-		const result = await app.request(path + "/bulk", { method: "POST", json: {
-			folder, ids: [message.id], threaded: false, action: "delete",
-		} });
+		const result = await app.request(path + "/bulk", {
+			method: "POST",
+			json: {
+				folder,
+				ids: [message.id],
+				threaded: false,
+				action: "delete",
+			},
+		});
 		assert.equal(result.status, 200);
 	}
 	await app.close();
 	app = await open();
 	assert.equal((await deliver()).status, 204);
-	assert.equal((await app.bucket.list({prefix: "fixture/reserved/"})).objects.length, 1);
+	assert.equal((await app.bucket.list({ prefix: "fixture/reserved/" })).objects.length, 1);
 	const runs = await (await app.request(path + "/postmaster/runs")).json();
 	assert.equal(runs[0].result, "skipped: duplicate");
 	assert.equal(runs[1].result, "uncertain");
@@ -279,4 +294,175 @@ test("manual selection, multiple rule order, isolated destinations and no revive
 	assert.deepEqual(await call("/arrivals?after=0&through=1"), []);
 	await call("/postmaster/run", "POST", { ids: [mail.id], revision: 1, preview: false });
 	assert.equal((await list(id))[0].id, mail.id);
+});
+
+test("production refuses missing Access even with local switches and returns sanitized recovery", async (t) => {
+	const app = await startWorker({ missingAccess: true });
+	t.after(() => app.close());
+	for (const url of ["/", "/api/v1/session"]) {
+		const response = await app.request(url + "?LOCAL_AUTH=1&debug=1", { headers: { "x-debug": "true" } });
+		assert.equal(response.status, 500);
+		assert.equal(response.headers.get("cache-control"), "private, no-store");
+		assert.ok(response.headers.get("x-request-id"));
+		assert.doesNotMatch(
+			await response.text(),
+			/TEAM_DOMAIN|POLICY_AUD|LOCAL_AUTH|access-configuration|\.dev\.vars|workers\/app/,
+		);
+	}
+});
+
+test("unknown envelope fields, absent headers, empty headers and decisive any/all", async (t) => {
+	const { app, save, call, list } = await setup(t);
+	const res = await app.request(path + "/import", { method: "POST", body: Buffer.from("X-Empty:\r\n" + mime()) });
+	assert.equal(res.status, 201);
+	const tests = [
+		{ field: "envelopeFrom", op: "missing" },
+		{ field: "envelopeTo", op: "ne", value: box },
+		{ field: "envelopeFrom", op: "excludes", value: "foo" },
+	];
+	await save(
+		config(
+			...tests.map((c) => rule([{ type: "trash" }], [c])),
+			rule([{ type: "archive" }], [{ field: "header", header: "X-Absent", op: "missing" }]),
+			rule([{ type: "star" }], [{ field: "header", header: "X-Empty", op: "exists" }]),
+			{ ...rule([{ type: "read" }], [tests[0], eq("subject", "Example")]), any: true },
+			rule([{ type: "trash" }], [tests[0], eq("subject", "Wrong")]),
+		),
+	);
+	const result = await call("/postmaster/run", "POST", { folder: "inbox", preview: false, revision: 1 });
+	assert.equal(result.rows[0].actions.filter((a) => a.includes("inconclusive")).length, 3);
+	assert.ok(!result.rows[0].actions.includes("trash"));
+	const [m] = await list("archive");
+	assert.ok(m.starred && m.read);
+});
+
+test("R2 body and large unknown body match consistently without forwarding on incomplete evidence", async (t) => {
+	const { app, save, receive, list, calls, call } = await setup(t, true);
+	await save(
+		config(
+			rule([{ type: "star" }], [{ field: "body", op: "contains", value: "needle" }]),
+			rule([forward, { type: "trash" }], [{ field: "body", op: "excludes", value: "needle" }]),
+		),
+	);
+	for (const length of [1100000, 2200000])
+		await receive(
+			mime({ id: length + "@example.net", html: "<p>" + "x".repeat(length) + "needle</p>", attachment: false }),
+		);
+	const inbox = await list("inbox");
+	assert.equal(inbox.length, 2);
+	assert.equal(inbox.filter((m) => m.starred).length, 1);
+	assert.equal((await calls()).length, 0);
+	const run = (preview) => call("/postmaster/run", "POST", { folder: "inbox", preview, revision: 1 });
+	const preview = await run(true);
+	assert.equal(preview.rows.filter((r) => r.actions.includes("star")).length, 1);
+	assert.deepEqual((await run(false)).rows, preview.rows);
+	await app.bucket.put("fixture/deny-body-read", "1");
+	const missing = await run(false);
+	assert.ok(missing.rows.every((r) => r.actions.every((a) => a.includes("inconclusive"))));
+	assert.equal((await list("inbox")).length, 2);
+});
+
+for (const change of ["rules", "ownership"]) test("changing " + change + " during R2 evaluation aborts the entire manual batch", async (t) => {
+	const { app, call, save, receive, list } = await setup(t);
+	const authHeaders = change === "ownership" ? {
+		"cf-access-jwt-assertion": app.token(undefined, undefined, { sub: "delegate", email: "delegate@example.org" }),
+	} : app.auth;
+	const user = await (await app.request("/api/v1/session", {authHeaders})).json();
+	const grant = async (role) => {
+		const {revision} = await call("/permissions");
+		await call("/permissions", "PUT", {revision, role, userId:user.id}, 204);
+	};
+	if (change === "ownership") {
+		const activated = await app.request("/api/v1/administration/users/" + user.id, {
+			method:"PUT", json:{status:"active", admin:false, revision:user.revision},
+		});
+		assert.equal(activated.status,204);
+		await grant("owner");
+	}
+	await receive(mime({ html: "x".repeat(1100000) + "needle", attachment: false }));
+	const c = await save(config(rule([{ type: "trash" }], [{ field: "body", op: "contains", value: "needle" }])));
+	await app.bucket.put("fixture/pause-body", "1");
+	const pending = app.request(path + "/postmaster/run", {
+		authHeaders,
+		method: "POST",
+		json: { folder: "inbox", preview: false, revision: c.revision },
+	});
+	try {
+		const until = Date.now() + 12000;
+		while (!(await app.bucket.head("fixture/reading-body")) && Date.now() < until)
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		assert.ok(await app.bucket.head("fixture/reading-body"));
+		if (change === "ownership") await grant("reader");
+		else await save({ ...c, rules: [] });
+	} finally {
+		await app.bucket.delete("fixture/pause-body");
+	}
+	assert.equal((await pending).status, 409);
+	assert.equal((await list("inbox")).length, 1);
+});
+
+test("automatic receipts survive in both stores, with shared hourly and daily budgets", async (t) => {
+	const { app, receive, save, calls, call } = await setup(t, true);
+	await save(config(rule([forward])));
+	const stub = app.mailbox(box);
+	await stub.seedUsage(19);
+	await receive(mime());
+	const [effect] = await stub.effectRows();
+	assert.equal(effect.provider_id, "fixture-post@example.net");
+	const runs = await call("/postmaster/runs");
+	assert.equal(runs[0].provider_id, effect.provider_id);
+	assert.equal(runs[0].result, "accepted");
+	assert.equal((await stub.reserveSend(crypto.randomUUID(), null)).status, "limited");
+	await receive(mime({ id: "hour" }));
+	assert.equal((await calls()).length, 1);
+	const other = await setup(t, true);
+	await other.save(config(rule([forward])));
+	await other.app.mailbox(box).seedUsage(100, 7200000);
+	await other.receive(mime());
+	assert.equal((await other.calls()).length, 0);
+});
+
+test("a preview pins membership, disabled references protect folders and superseded actions stay distinct", async (t) => {
+	const { call, save, receive, list } = await setup(t);
+	const { id } = await call("/folders", "POST", { name: "Travel" }, 201);
+	const disabled = { ...rule([{ type: "move", folder: id }]), enabled: false };
+	await receive(mime());
+	await save(
+		config(disabled, rule([{ type: "archive" }, { type: "read" }]), rule([{ type: "spam" }, { type: "unread" }])),
+	);
+	await call("/folders/" + id, "DELETE", undefined, 409);
+	const input = { folder: "inbox", revision: 1, preview: true };
+	const preview = await call("/postmaster/run", "POST", input);
+	assert.ok(preview.rows[0].actions.includes("archive - superseded"));
+	await receive(mime({ id: "changed" }));
+	await call("/postmaster/run", "POST", { ...input, preview: false, version: preview.version }, 409);
+	assert.equal((await list("inbox")).length, 1);
+	const runs = await call("/postmaster/runs");
+	assert.equal(runs.find((r) => r.action === "archive").result, "superseded");
+	assert.equal(runs.find((r) => r.action === "spam").result, "completed");
+});
+
+test("bounded configuration at 32 rules, 12 conditions, eight actions, full sender lists and history rotation", async (t) => {
+	const { save, receive, call, list } = await setup(t);
+	const rules = Array.from({ length: 32 }, () =>
+		rule(
+			Array.from({ length: 8 }, () => ({ type: "star" })),
+			Array.from({ length: 12 }, () => eq("domain", "example.net")),
+		),
+	);
+	const addresses = (prefix) => Array.from({ length: 256 }, (_, i) => prefix + i + "@example.net");
+	const c = { ...config(...rules), safe: addresses("s"), blocked: addresses("b") };
+	await save({ ...c, rules: [...rules, rule([{ type: "star" }])] }, 400);
+	await save(c);
+	const start = performance.now();
+	for (let i = 0; i < 8; i++) await receive(mime({ id: i + "@example.net", attachment: false }));
+	t.diagnostic("8 local SMTP fixtures in " + Math.round(performance.now() - start) + " ms");
+	assert.equal((await list("inbox")).filter((m) => m.starred).length, 8);
+	let page = await call("/postmaster/runs");
+	let count = page.length;
+	while (page.length === 50) {
+		page = await call("/postmaster/runs?before=" + page.at(-1).id);
+		count += page.length;
+	}
+	assert.equal(count, 2000);
 });

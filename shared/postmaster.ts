@@ -138,6 +138,7 @@ export type Run = {
 	action: string;
 	result: string;
 	diagnostic: string;
+	provider_id: string | null;
 };
 export const manualSchema = z
 	.strictObject({
@@ -146,8 +147,13 @@ export const manualSchema = z
 		rule: z.uuid().optional(),
 		folder: line.optional(),
 		ids: z.array(line).min(1).max(100).optional(),
+		version: z.number().int().nonnegative().optional(),
 		after: z.number().int().nonnegative().default(0),
 	})
 	.refine((v) => !!v.folder !== !!v.ids);
 export type Manual = z.input<typeof manualSchema>;
-export type Preview = { rows: { id: string; subject: string; actions: string[] }[]; next: number | null };
+export type Preview = {
+	version: number;
+	rows: { id: string; subject: string; actions: string[] }[];
+	next: number | null;
+};

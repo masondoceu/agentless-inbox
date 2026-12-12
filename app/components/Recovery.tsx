@@ -45,7 +45,7 @@ export function FatalRecovery({ title = "The application could not start", id, e
 			<h1>{title}</h1>
 			<nav><a href="">Reload</a><a href="/">Go to mailboxes</a></nav>
 			{sourceUrl && <a href={sourceUrl} rel="noreferrer">Corresponding source</a>}
-			<small>{revision}{id && ` · ${id}`}<span id={bootstrap ? "bootstrap-diagnostic" : undefined} /></small>
+			<small>{revision}{id && ` - ${id}`}<span id={bootstrap ? "bootstrap-diagnostic" : undefined} /></small>
 			{details && <details><summary>Technical details</summary><pre>{details}</pre>
 				<button type="button" onClick={() => void navigator.clipboard?.writeText(details).catch(() => {})}>Copy</button>
 			</details>}

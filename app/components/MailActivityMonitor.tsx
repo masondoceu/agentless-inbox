@@ -96,7 +96,7 @@ function notify(state: MailActivity[], openMessage: (box: string, message: strin
 				if (!desktop || !current.desktop) continue;
 				for (const message of messages.slice(0, 3)) {
 					try {
-						const title = state.length > 1 ? "New mail · " + box.mailboxId : "New mail";
+						const title = state.length > 1 ? "New mail - " + box.mailboxId : "New mail";
 						const notification = new Notification(title, {
 							tag: JSON.stringify([receiptKey, box.mailboxId, message.id]), silent: true, icon: "/favicon.svg",
 							...(prefs.previews && current.previews ? { body: [message.subject, getSnippetText(message.snippet, 120)].filter(Boolean).join("\n") } : {}),

@@ -35,7 +35,7 @@ const requestHandler = createRequestHandler(
 function getAccessUrls(teamDomain: string) {
 	const certsPath = "/cdn-cgi/access/certs";
 	const teamUrl = new URL(teamDomain);
-	if (teamUrl.protocol !== "https:" || teamUrl.username || teamUrl.password) throw new Error("Invalid Access issuer.");
+	if (teamUrl.protocol !== "https:" || teamUrl.username || teamUrl.password || teamUrl.search || teamUrl.hash || !["/",certsPath].includes(teamUrl.pathname)) throw new Error("Invalid Access issuer.");
 	const issuer = teamUrl.origin;
 	const certsUrl = teamUrl.pathname.endsWith(certsPath)
 		? teamUrl
@@ -69,14 +69,20 @@ app.use("*", async (c, next) => {
 	if (import.meta.env.DEV && c.env.LOCAL_AUTH === "1" && ["127.0.0.1", "localhost", "[::1]"].includes(hostname)) {
 		principal = { issuer: "local-development", subject: "local", email: "operator@localhost", name: "Local operator" };
 	} else {
-		if (!POLICY_AUD || !TEAM_DOMAIN) {
-			logFailure("access-configuration", undefined, c.var.requestId);
+		let urls;
+		try {
+			if (!POLICY_AUD?.trim() || !TEAM_DOMAIN?.trim()) throw new Error();
+			urls = getAccessUrls(TEAM_DOMAIN);
+		} catch {
+			const missing = [!TEAM_DOMAIN?.trim() && "TEAM_DOMAIN", !POLICY_AUD?.trim() && "POLICY_AUD"].filter(Boolean);
+			logFailure("access-configuration", new Error(), c.var.requestId,
+				missing.length ? "Missing " + missing.join(", ") + ". Check .dev.vars and restart Vite." : "Invalid TEAM_DOMAIN. Expected an HTTPS Access issuer or certificates URL.");
 			return errorResponse(apiRequest, 500, c.var.requestId, "The service is temporarily unavailable.");
 		}
 		const token = c.req.header("cf-access-jwt-assertion");
 		if (!token) return errorResponse(apiRequest, 403, c.var.requestId, "Sign in to continue.", "access_session_required");
 		try {
-			const { issuer, certsUrl } = getAccessUrls(TEAM_DOMAIN);
+			const { issuer, certsUrl } = urls;
 			const key = certsUrl.href;
 			let jwks = keySets.get(key);
 			if (!jwks) {

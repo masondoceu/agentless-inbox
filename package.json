@@ -1,7 +1,7 @@
 {
 	"_notice": "modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)",
 	"name": "agentless-inbox",
-	"version": "0.0.106-indev.1",
+	"version": "0.0.106-indev.2",
 	"edition": "Postmaster Edition",
 	"repository": "https://github.com/masondoceu/agentless-inbox",
 	"upstream": {

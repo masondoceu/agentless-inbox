@@ -8,7 +8,7 @@ function recover() {
 	const ready = document.getElementById("bootstrap-recovery");
 	if (ready) {
 		const label = document.getElementById("bootstrap-diagnostic");
-		if (label) label.textContent = " · " + id;
+		if (label) label.textContent = " - " + id;
 		ready.hidden = false;
 		document.body.dataset.appFailed = "true";
 		return;

@@ -44,7 +44,7 @@ export default function Postmaster({ mailbox }: { mailbox: string }) {
 	});
 	const [folder, setFolder] = useState("inbox");
 	const [rule, setRule] = useState("");
-	const [result, setResult] = useState<Preview>();
+	const [result, setResult] = useState<Preview & { after: number; preview: boolean; revision: number }>();
 	const [name, setName] = useState("");
 	const [target, setTarget] = useState("");
 	const [sender, setSender] = useState("");
@@ -85,7 +85,7 @@ export default function Postmaster({ mailbox }: { mailbox: string }) {
 			void runs.refetch();
 		});
 	}
-	function run(preview: boolean, after = 0) {
+	function run(preview: boolean, after = 0, current = false) {
 		if (!preview && !confirm("Apply local actions to this batch?")) return;
 		void perform(async () => {
 			const batch = await api.runRules(mailbox, {
@@ -93,10 +93,12 @@ export default function Postmaster({ mailbox }: { mailbox: string }) {
 				rule: rule || undefined,
 				preview,
 				after,
-				revision: config!.revision,
+				revision: current && result ? result.revision : config!.revision,
+				version: current ? result?.version : undefined,
 			});
-			setResult(batch);
+			setResult({ ...batch, after, preview, revision: config!.revision });
 			if (!preview) {
+				setBefore(undefined);
 				for (const queryKey of [
 					["emails", mailbox],
 					["search", mailbox],
@@ -116,6 +118,10 @@ export default function Postmaster({ mailbox }: { mailbox: string }) {
 			else await api.createFolder(mailbox, name);
 			setName("");
 			setTarget("");
+			if (remove && folder === target) {
+				setFolder("inbox");
+				setResult(undefined);
+			}
 			await client.invalidateQueries({ queryKey: queryKeys.folders.list(mailbox) });
 		});
 	}
@@ -186,6 +192,8 @@ export default function Postmaster({ mailbox }: { mailbox: string }) {
 						className={field}
 						value={target}
 						onChange={(e) => {
+							if (name !== (folders.find((f) => f.id === target)?.name || "") && !confirm("Discard folder name?"))
+								return;
 							setTarget(e.target.value);
 							setName(folders.find((f) => f.id === e.target.value)?.name || "");
 						}}
@@ -479,7 +487,16 @@ export default function Postmaster({ mailbox }: { mailbox: string }) {
 							key={k}
 							disabled={!sender.trim()}
 							onClick={() => {
-								change((c) => c[k].push(sender.trim().toLowerCase()));
+								const entry = sender.trim().toLowerCase();
+								if (
+									!configSchema.shape[k].element.safeParse(entry).success ||
+									config.safe.includes(entry) ||
+									config.blocked.includes(entry)
+								) {
+									toast.add({ title: "Invalid or duplicate sender.", variant: "error" });
+									return;
+								}
+								change((c) => c[k].push(entry));
 								setSender("");
 							}}
 						>
@@ -601,24 +618,29 @@ export default function Postmaster({ mailbox }: { mailbox: string }) {
 						<Button variant="secondary" onClick={() => run(true)}>
 							Preview
 						</Button>
-						<Button variant="secondary" onClick={() => run(false)}>
+						<Button
+							variant="secondary"
+							disabled={!!result && !result.preview}
+							onClick={() => run(false, result?.after, !!result)}
+						>
 							Apply batch
 						</Button>
 					</div>
 					{result && (
 						<div className="break-words">
+							<p className="font-medium">{result.preview ? "Preview" : "Batch processed"}</p>
 							{result.rows.length
 								? result.rows.map((r) => (
 										<p key={r.id}>
-											{r.subject} ·{" "}
+											{r.subject} -{" "}
 											{r.actions.map((s) => destinations.find((f) => "move " + f.id === s)?.name || s).join(", ")}
 										</p>
 									))
 								: "No matches"}
 							{result.next && (
 								<div className={row}>
-									<Button onClick={() => run(true, result.next!)}>Preview next</Button>
-									<Button onClick={() => run(false, result.next!)}>Apply next</Button>
+									<Button onClick={() => run(true, result.next!, true)}>Preview next</Button>
+									{!result.preview && <Button onClick={() => run(false, result.next!, true)}>Apply next</Button>}
 								</div>
 							)}
 						</div>
@@ -630,11 +652,12 @@ export default function Postmaster({ mailbox }: { mailbox: string }) {
 				{runs.error && <Button onClick={() => void runs.refetch()}>Retry</Button>}
 				{runs.data?.map((r) => (
 					<div key={r.id} className="break-all">
-						{new Date(r.at).toLocaleString()} · {rules.find((x) => x.id === r.rule)?.name || r.rule} · {r.action} ·{" "}
-						{r.result}
+						{new Date(r.at).toLocaleString()} - {rules.find((x) => x.id === r.rule)?.name || r.rule} -{" "}
+						{destinations.find((f) => "move " + f.id === r.action)?.name || r.action} - {r.result}
 						<details className="text-kumo-subtle">
 							<summary>Details</summary>
-							{r.source} · {r.revision} · {r.message} · {r.diagnostic}
+							{r.source} - {r.revision} - {r.message} - {r.diagnostic}
+							{r.provider_id && <div>Provider ID - {r.provider_id}</div>}
 						</details>
 					</div>
 				))}

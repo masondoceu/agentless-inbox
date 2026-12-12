@@ -277,4 +277,12 @@ export const mailboxMigrations: Migration[] = [
 			CREATE INDEX rule_reply_time ON rule_effects(recipient, at);
 		`),
 	},
+	{
+		name: "15_rule_receipts",
+		sql: txn(`
+			ALTER TABLE rule_effects ADD COLUMN provider_id TEXT;
+			ALTER TABLE rule_runs ADD COLUMN provider_id TEXT;
+			CREATE INDEX rule_diagnostic ON rule_runs(diagnostic);
+		`),
+	},
 ];

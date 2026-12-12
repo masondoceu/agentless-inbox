@@ -69,6 +69,6 @@ export async function sendEmail(
 	}
 
 	const result = await binding.send(message as any);
-	if (!result?.messageId) throw new Error("The email binding returned no receipt");
+	if (typeof result?.messageId !== "string" || !result.messageId.trim()) throw new Error("The email binding returned no receipt");
 	return { messageId: result.messageId };
 }

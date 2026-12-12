@@ -1,3 +1,8 @@
-# Cloudflare Access (required in production). TEAM_DOMAIN may be the base Access URL or the full /cdn-cgi/access/certs URL.
-POLICY_AUD=your-access-policy-audience-tag
-TEAM_DOMAIN=https://your-team.cloudflareaccess.com
+# copy to .dev.vars for loopback only, then run npm run dev -- --mode test
+LOCAL_AUTH=1
+BOOTSTRAP_ADMIN_SUB=local
+
+# for Cloudflare Access instead, remove both lines above and supply all three values
+# POLICY_AUD=your-access-policy-audience-tag
+# TEAM_DOMAIN=https://your-team.cloudflareaccess.com
+# BOOTSTRAP_ADMIN_SUB=the-intended-administrator-subject

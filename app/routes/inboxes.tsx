@@ -219,7 +219,7 @@ function InboxRows({ query, onCompose }: { query: string; onCompose: (mailboxId:
 									<span className="ml-auto shrink-0 text-xs text-kumo-subtle">{formatListDate(email.date)}</span>
 								</div>
 								<div className={`truncate text-sm ${unread ? "font-semibold" : ""}`}>{email.subject || "(no subject)"}</div>
-								<span className="block truncate text-xs text-kumo-subtle">{email.mailboxId}{email.snippet && <span data-mail-snippet> · {getSnippetText(email.snippet, 95)}</span>}</span>
+								<span className="block truncate text-xs text-kumo-subtle">{email.mailboxId}{email.snippet && <span data-mail-snippet> - {getSnippetText(email.snippet, 95)}</span>}</span>
 							</button>
 						</div>;
 					})}

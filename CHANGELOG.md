@@ -1,5 +1,13 @@
 # Changelog
 
+## v106-indev.2 - Postmaster Edition - 2026-12-12
+
+- Diagnose missing or invalid Access settings in development. Document deliberate loopback authentication and isolated mail simulation.
+- Distinguish unknown fields and incomplete bodies from negative matches. Evaluate bounded R2 bodies and recheck access and revisions before manual changes.
+- Share hourly and daily mailbox budgets, preserve provider acceptance IDs and identify superseded actions. Apply incremental mailbox migration `15_rule_receipts`.
+- Apply the batch actually previewed, guard folder name changes and flag invalid or duplicate sender entries. Use hyphens in project-owned visual separators.
+- [Local audit and limitations](docs/audits/v106-indev.2.md).
+
 ## v106-indev.1 - Postmaster Edition - 2026-12-12
 
 - Protect system folders and refuse deletion of nonempty or referenced folders. Add Spam to navigation and unified bulk actions.

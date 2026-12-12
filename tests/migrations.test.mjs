@@ -7,7 +7,7 @@ import { transform } from "esbuild";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { mailboxUrl, startWorker } from "./worker-fixture.mjs";
 
-for (const [version, revisions] of [["v100", 8], ["v101-indev.1", 9], ["v102-indev.1", 10], ["v103-indev.1", 11], ["v104-indev.1", 12], ["v105-indev.2", 13]]) {
+for (const [version, revisions] of [["v100", 8], ["v101-indev.1", 9], ["v102-indev.1", 10], ["v103-indev.1", 11], ["v104-indev.1", 12], ["v105-indev.2", 13], ["v106-indev.1", 14]]) {
 test("upgrades a persisted " + version + " mailbox, preserving legacy messages and attachments", async (t) => {
 	const directory = await mkdtemp(path.join(os.tmpdir(), "agentless-migration-"));
 	t.after(async () => {
@@ -40,6 +40,10 @@ export class MailboxDO extends DurableObject {
 		if (${revisions} >= 12) {
 			this.ctx.storage.sql.exec("UPDATE emails SET has_original = 1 WHERE id = 'arrival'");
 			this.ctx.storage.sql.exec("INSERT INTO send_attempts (id, draft_id, started_at, active) VALUES ('uncertain-v104', 'draft-v101', ?, 0)", Date.now());
+		}
+		if (${revisions} === 14) {
+			this.ctx.storage.sql.exec("INSERT INTO rule_effects VALUES('old','legacy-token',?,NULL,'uncertain')",Date.now());
+			this.ctx.storage.sql.exec("INSERT INTO rule_runs(at,source,rule,revision,message,action,result,diagnostic) VALUES(?,'smtp','legacy',1,'arrival','forward','uncertain','legacy-token')",Date.now());
 		}
 		this.ctx.storage.sql.exec("INSERT INTO attachments (id, email_id, filename, mimetype, size) VALUES ('legacy-attachment', 'legacy', 'legacy.txt', 'text/plain', 11)");
 	}
@@ -103,7 +107,18 @@ export default { fetch() { return new Response(null, { status: 204 }); } };
 			});
 			assert.equal(created.status, 201);
 		}
-		if (revisions === 13) {
+		if(revisions===12) {
+			const rules=["ne","missing","excludes"].map(op=>({
+				id:crypto.randomUUID(),name:op,revision:0,created:0,updated:0,any:false,stop:false,enabled:true,
+				conditions:[{field:"envelopeTo",op,value:"test"}],actions:[{type:"trash"}]
+			}));
+			const uri=mailboxUrl(mailbox)+"/postmaster";
+			const saved=await fixture.request(uri,{method:"PUT",json:{revision:0,rules,blocked:[],safe:[],vacation:null}});
+			assert.equal(saved.status,200);
+			const checked=await fixture.request(uri+"/run",{method:"POST",json:{ids:["legacy"],revision:1,preview:false}});
+			assert.deepEqual((await checked.json()).rows[0].actions,Array(3).fill("evaluate - inconclusive"));
+		}
+		if (revisions >= 13) {
 			const saved = await fixture.request(mailboxUrl(mailbox)+"/postmaster",{method:"PUT",
 				json:{revision:0, safe:[], blocked:["example.net"], rules:[], vacation:null}});
 			assert.equal(saved.status,200);
@@ -124,10 +139,17 @@ export default { fetch() { return new Response(null, { status: 204 }); } };
 			assert.equal(blocked.admin, false);
 			assert.equal(blocked.status, "pending");
 			assert.equal((await reopened.request(mailboxUrl(mailbox), { authHeaders: visitor })).status, 403);
-			if (revisions === 13) {
+			if (revisions >= 13) {
 				const restored = await (await reopened.request(mailboxUrl(mailbox)+"/postmaster")).json();
 				assert.deepEqual(restored.config.blocked,["example.net"]);
 				assert.equal(restored.config.revision,1);
+			}
+			if(revisions===14){
+				const rows=await reopened.mailbox(mailbox).effectRows();
+				assert.equal(rows[0].provider_id,null);
+				assert.equal(rows[0].result,"uncertain");
+				const runs=await (await reopened.request(mailboxUrl(mailbox)+"/postmaster/runs")).json();
+				assert.equal(runs.find(row=>row.diagnostic==="legacy-token").provider_id,null);
 			}
 			const thread = await (await reopened.request(mailboxUrl(mailbox) + "/threads/legacy")).json();
 			assert.deepEqual(thread.map(item => item.id), ["legacy"]);

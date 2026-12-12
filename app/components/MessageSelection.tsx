@@ -46,8 +46,10 @@ export function useMessageSelection(mailboxId: string | undefined, emails: Email
 			if (bulkAction==="rules") {
 				const {config} = await api.postmaster(mailboxId);
 				let after = 0;
+				let version: number | undefined;
 				do {
-					const page = await api.runRules(mailboxId,{ids:[...selected],preview:false,revision:config.revision,after});
+					const page = await api.runRules(mailboxId,{ids:[...selected],preview:false,revision:config.revision,after,version});
+					version=page.version;
 					after = page.next || 0;
 				} while (after && currentView.current===viewKey);
 			} else await api.bulk(mailboxId, {
