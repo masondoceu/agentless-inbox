@@ -1,5 +1,6 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import {
@@ -14,7 +15,7 @@ import {
 } from "@cloudflare/kumo";
 import { EnvelopeIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { Link as RouterLink } from "react-router";
 import api from "~/services/api";
 import {
@@ -23,21 +24,28 @@ import {
 	useMailboxes,
 } from "~/queries/mailboxes";
 import { queryKeys } from "~/queries/keys";
+import { RequestProblem } from "~/components/Recovery";
+import { mailboxSegment } from "shared/identity";
+import { useSession } from "~/lib/session";
 
 export default function HomeRoute() {
+	const session = useSession();
 	const toastManager = useKumoToastManager();
-	const { data: mailboxes = [], refetch: refetchMailboxes, isFetched: mailboxesFetched } = useMailboxes();
+	const mailboxQuery = useMailboxes();
+	const { data: mailboxes = [], refetch: refetchMailboxes } = mailboxQuery;
 	const createMailbox = useCreateMailbox();
 	const deleteMailbox = useDeleteMailbox();
 
-	const { data: configData } = useQuery({
+	const configQuery = useQuery({
 		queryKey: queryKeys.config,
 		queryFn: () => api.getConfig(),
-		staleTime: Infinity, // config rarely changes
+		enabled: !!session?.admin,
+		staleTime: Infinity,
 	});
+	const configData = configQuery.data;
 
 	const domains = configData?.domains ?? [];
-	const emailAddresses = configData?.emailAddresses ?? [];
+	const [assignToMe, setAssignToMe] = useState(false);
 
 	const [isCreateOpen, setIsCreateOpen] = useState(false);
 	const [newPrefix, setNewPrefix] = useState("");
@@ -59,32 +67,6 @@ export default function HomeRoute() {
 		}
 	}, [domains, selectedDomain]);
 
-	// Auto-create mailboxes from config (run once when both data sources are ready)
-	const autoCreateDone = useRef(false);
-	useEffect(() => {
-		if (autoCreateDone.current) return;
-		if (emailAddresses.length === 0 || !mailboxesFetched) return;
-		const existingEmails = new Set(
-			mailboxes.map((m) => m.email.toLowerCase()),
-		);
-		const toCreate = emailAddresses.filter(
-			(addr) => !existingEmails.has(addr.toLowerCase()),
-		);
-		if (toCreate.length === 0) {
-			autoCreateDone.current = true;
-			return;
-		}
-		autoCreateDone.current = true;
-		let cancelled = false;
-		Promise.all(
-			toCreate.map((addr) => {
-				const localPart = addr.split("@")[0] || addr;
-				return api.createMailbox(addr, localPart).catch(() => {});
-			}),
-		).then(() => { if (!cancelled) refetchMailboxes(); });
-		return () => { cancelled = true; };
-	}, [emailAddresses, mailboxes, refetchMailboxes]);
-
 	const handleCreate = async (e: FormEvent) => {
 		e.preventDefault();
 		setCreateError(null);
@@ -96,7 +78,7 @@ export default function HomeRoute() {
 		const name = newName || newPrefix;
 		setIsCreating(true);
 		try {
-			await createMailbox.mutateAsync({ email, name });
+			await createMailbox.mutateAsync({ email, name, ownerId: assignToMe ? session?.id : undefined });
 			toastManager.add({ title: "Mailbox created successfully!" });
 			setIsCreateOpen(false);
 			setNewPrefix("");
@@ -124,16 +106,8 @@ export default function HomeRoute() {
 		}
 	};
 
-	const isConfigured = emailAddresses.length > 0;
-	const accounts = isConfigured
-		? emailAddresses.map((addr) => ({
-				id: addr,
-				email: addr,
-				name: addr.split("@")[0] || addr,
-			}))
-		: mailboxes;
-
-	const isLoading = !configData;
+	const accounts = mailboxes;
+	const isLoading = !!session?.admin && !configData;
 
 	return (
 		<div className="min-h-screen bg-kumo-recessed">
@@ -142,8 +116,8 @@ export default function HomeRoute() {
 					<div className="flex flex-wrap items-center justify-between gap-2">
 						<h1 className="text-2xl font-bold text-kumo-default">Mailboxes</h1>
 						<RouterLink className="text-sm text-kumo-link hover:underline" to="/inboxes">All Inboxes</RouterLink>
-						<RouterLink className="text-sm text-kumo-link hover:underline" to="/preferences">Preferences</RouterLink>
-						{!isConfigured && (
+						<RouterLink className="text-sm text-kumo-link hover:underline" to="/settings">Settings</RouterLink>
+						{session?.admin && (
 							<Button
 								variant="primary"
 								icon={<PlusIcon size={16} />}
@@ -160,7 +134,10 @@ export default function HomeRoute() {
 					)}
 				</div>
 
-				{isLoading ? (
+				{configQuery.isError || mailboxQuery.isError ? (
+					<RequestProblem error={configQuery.error || mailboxQuery.error} fallback="Could not load mailboxes."
+						onRetry={() => { if (configQuery.isError) void configQuery.refetch(); if (mailboxQuery.isError) void refetchMailboxes(); }} />
+				) : isLoading || mailboxQuery.isPending ? (
 					<div className="flex justify-center py-20">
 						<Loader size="lg" />
 					</div>
@@ -169,7 +146,7 @@ export default function HomeRoute() {
 						{accounts.map((account, idx) => (
 							<RouterLink
 								key={account.id}
-								to={`/mailbox/${account.id}`}
+								to={`/mailbox/${mailboxSegment(account.id)}`}
 								className={`group flex items-center gap-4 px-5 py-4 no-underline transition-colors hover:bg-kumo-tint ${
 									idx > 0 ? "border-t border-kumo-line" : ""
 								}`}
@@ -185,7 +162,7 @@ export default function HomeRoute() {
 										{account.email}
 									</div>
 								</div>
-								{!isConfigured && (
+								{account.role === "owner" && (
 									<Button
 										variant="ghost"
 										size="sm"
@@ -219,12 +196,7 @@ export default function HomeRoute() {
 							<h3 className="text-base font-semibold text-kumo-default mb-1.5">
 								No mailboxes yet
 							</h3>
-							<p className="text-sm text-kumo-subtle max-w-sm mb-5">
-								{isConfigured
-									? "Your email routing is configured but no mailboxes have been created yet. They will appear here automatically."
-									: "Create a mailbox to start sending and receiving emails with your domain."}
-							</p>
-							{!isConfigured && (
+							{session?.admin && (
 								<Button
 									variant="primary"
 									icon={<PlusIcon size={16} />}
@@ -296,6 +268,10 @@ export default function HomeRoute() {
 							value={newName}
 							onChange={(e) => setNewName(e.target.value)}
 						/>
+						<label className="flex items-center gap-2 text-sm">
+							<input type="checkbox" checked={assignToMe} onChange={(event) => setAssignToMe(event.target.checked)} />
+							Assign to me
+						</label>
 						<div className="flex justify-end gap-2 pt-2">
 							<Dialog.Close
 								render={(props) => (

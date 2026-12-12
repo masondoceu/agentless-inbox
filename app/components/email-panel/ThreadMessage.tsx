@@ -1,5 +1,6 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import { Badge, Button, Tooltip } from "@cloudflare/kumo";
@@ -18,7 +19,6 @@ import {
 	formatDetailDate,
 	formatShortDate,
 	inlineImageUrls,
-	rewriteInlineImages,
 	stripHtml,
 } from "~/lib/utils";
 import type { Email } from "~/types";
@@ -129,6 +129,7 @@ export default function ThreadMessage({
 								{isDraft && <Badge variant="outline">Draft</Badge>}
 							</div>
 							<div className="text-xs text-kumo-subtle">To: {email.recipient}</div>
+							{email.envelope_to && email.envelope_to !== mailboxId && <div className="break-all text-xs text-kumo-subtle">Delivered to {email.envelope_to}</div>}
 						</div>
 					</div>
 					<div className="flex items-center gap-1 shrink-0">
@@ -167,12 +168,7 @@ export default function ThreadMessage({
 				<div className="md:ml-[42px]">
 					<EmailIframe
 					key={email.id} inlineImageUrls={inlineImageUrls(mailboxId || "", email.id, email.attachments)}
-						body={rewriteInlineImages(
-							fullEmail?.body || email.body || "",
-							mailboxId || "",
-							email.id,
-							email.attachments,
-						)}
+						body={fullEmail?.body || email.body || ""}
 						inThread
 					/>
 				</div>

@@ -1,5 +1,6 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import type { Context } from "hono";
@@ -7,10 +8,13 @@ import { MAX_COMPOSE_BYTES, MAX_RECIPIENTS } from "../../shared/mail-limits";
 import { formatAddress, recipientArray, recipientEmail, type Recipient } from "../../shared/recipients";
 import { sendEmail } from "../email-sender";
 import { attachmentKey, cleanStagedObjects, storeAttachments, type UploadAttachment } from "../lib/attachments";
-import { buildReferencesChain, buildThreadingHeaders, generateMessageId, resolveOriginalEmail, SenderValidationError, validateSender } from "../lib/email-helpers";
+import { buildReferencesChain, buildThreadingHeaders, generateMessageId, resolveOriginalEmail } from "../lib/email-helpers";
 import { SendEmailRequestSchema } from "../lib/schemas";
 import type { EmailFull } from "../lib/schemas";
 import type { MailboxContext } from "../lib/mailbox";
+import { logFailure } from "../lib/diagnostics";
+import { configuredDomains, identityRegistry } from "../identity";
+import { canWriteMail } from "../../shared/identity";
 
 type AppContext = Context<MailboxContext>;
 const rejections = new Map([
@@ -58,17 +62,19 @@ function uncertain(c: AppContext) {
 
 async function submit(c: AppContext, mode: "new" | "reply" | "forward") {
 	const data = SendEmailRequestSchema.parse(await c.req.json());
-	const { to, cc, bcc, from, subject, html, text, draft_id, draft_revision } = data;
-	const mailboxId = c.req.param("mailboxId")!;
+	const { to, cc, bcc, from: requestedFrom, subject, html, text, draft_id, draft_revision } = data;
+	const mailboxId = c.var.mailboxId;
 	const stub = c.var.mailboxStub;
-
-	let sender;
-	try {
-		sender = validateSender(to, from, mailboxId);
-	} catch (error) {
-		if (error instanceof SenderValidationError) return c.json({ error: error.message }, 400);
-		throw error;
+	const registry = identityRegistry(c.env);
+	const user = c.var.session.id;
+	const selected = data.identity_id || "primary";
+	const identity = (await registry.identities(user, mailboxId))?.find((entry) => entry.id === selected && entry.active);
+	const requestedEmail = (typeof requestedFrom === "string" ? requestedFrom : requestedFrom.email).toLowerCase();
+	const domain = identity?.email.split("@").at(-1);
+	if (!identity || requestedEmail !== identity.email || !domain || !configuredDomains(c.env).includes(domain)) {
+		return c.json({ error: "Sending identity unavailable." }, 400);
 	}
+	const from = identity.name && identity.name !== identity.email ? { email: identity.email, name: identity.name } : identity.email;
 	if (addressCount(to) + addressCount(cc) + addressCount(bcc) > MAX_RECIPIENTS) {
 		return c.json({ error: "A message can have up to 50 recipients." }, 400);
 	}
@@ -83,7 +89,7 @@ async function submit(c: AppContext, mode: "new" | "reply" | "forward") {
 	const copies = unique(cc);
 	const blindCopies = unique(bcc);
 
-	const { messageId, outgoingMessageId } = generateMessageId(sender.fromDomain);
+	const { messageId, outgoingMessageId } = generateMessageId(domain);
 	const requestId = data.request_id || draft_id || crypto.randomUUID();
 	let originalMsgId = mode === "new" ? data.in_reply_to : undefined;
 	let references = mode === "new" ? data.references || [] : [];
@@ -98,7 +104,7 @@ async function submit(c: AppContext, mode: "new" | "reply" | "forward") {
 	references = references.filter((id) => /^[^<>\s]+$/.test(id));
 	while (new TextEncoder().encode(references.join(" ")).length + 2 * references.length > 2048) references.shift();
 
-	const reservation = await stub.reserveSend(requestId, draft_id ?? null, draft_revision);
+	const reservation = await stub.reserveSend(requestId, draft_id ?? null, draft_revision, selected, user, identity.email);
 	if (reservation.status === "sent") return c.json({ id: reservation.id, status: "sent" }, 202);
 	if (reservation.status === "uncertain") return uncertain(c);
 	if (reservation.status === "limited") return c.json({ error: reservation.error }, 429);
@@ -111,12 +117,12 @@ async function submit(c: AppContext, mode: "new" | "reply" | "forward") {
 		if (!attachments && draft_id) {
 			const draft = await stub.getEmail(draft_id);
 			if (!draft) {
-				await stub.rejectSend(requestId, keys);
+				await stub.rejectSend(requestId, reservation.token, keys);
 				return c.json({ error: "Draft not found." }, 409);
 			}
 			attachments = [];
 			if (draft.attachments.reduce((size, file) => size + Math.ceil(file.size / 3) * 4, 0) > MAX_COMPOSE_BYTES) {
-				await stub.rejectSend(requestId, keys);
+				await stub.rejectSend(requestId, reservation.token, keys);
 				return c.json({ error: "Attachments are too large." }, 413);
 			}
 			for (const file of draft.attachments) {
@@ -135,21 +141,27 @@ async function submit(c: AppContext, mode: "new" | "reply" | "forward") {
 		const total = new TextEncoder().encode((html || "") + (text || "")).length * 3
 			+ (attachments || []).reduce((size, file) => size + Math.ceil(file.content.length * 78 / 76) + 1000, 0);
 		if (total > MAX_COMPOSE_BYTES) {
-			await stub.rejectSend(requestId, keys);
+			await stub.rejectSend(requestId, reservation.token, keys);
 			return c.json({ error: "Message and attachments are too large." }, 413);
 		}
 		stored = await storeAttachments(c.env.BUCKET, stub, keys, messageId, attachments);
+		const current = (await registry.identities(user, mailboxId))?.find((entry) => entry.id === selected && entry.active);
+		if (!canWriteMail(await registry.role(user, mailboxId) ?? undefined)
+			|| !current || current.email !== identity.email || current.name !== identity.name || current.replyTo !== identity.replyTo) {
+			await stub.rejectSend(requestId, reservation.token, keys);
+			return c.json({ error: "Sending access or identity changed. The message was not sent.", status: "not_sent" }, 409);
+		}
 	} catch (error) {
-		console.error("Failed to prepare outgoing email", error);
-		await stub.rejectSend(requestId, keys);
-		return c.json({ error: "Could not prepare the message. It was not sent." }, 500);
+		logFailure("prepare-outgoing-email", error, c.var.requestId);
+		await stub.rejectSend(requestId, reservation.token, keys);
+		return c.json({ error: "Could not prepare the message. It was not sent.", status: "not_sent" }, 500);
 	}
 
 	let providerId;
 	try {
 		const result = await sendEmail(c.env.EMAIL, {
 			to: recipients, cc: copies.length ? copies : undefined, bcc: blindCopies.length ? blindCopies : undefined,
-			from, subject, html, text, attachments,
+			from, subject, html, text, attachments, replyTo: identity.replyTo || undefined,
 			headers: originalMsgId ? buildThreadingHeaders(originalMsgId, references) : undefined,
 		});
 		providerId = result.messageId.replace(/^<|>$/g, "") || outgoingMessageId;
@@ -157,17 +169,18 @@ async function submit(c: AppContext, mode: "new" | "reply" | "forward") {
 		const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
 		const rejection = rejections.get(code);
 		if (rejection) {
-			await stub.rejectSend(requestId, keys);
+			await stub.rejectSend(requestId, reservation.token, keys);
 			return c.json({ status: "rejected", error: rejection }, 422);
 		}
 		await cleanStagedObjects(stub, keys);
-		await stub.stopSend(requestId).catch(() => {});
+		await stub.stopSend(requestId, reservation.token).catch(() => {});
 		return uncertain(c);
 	}
 
 	const date = new Date().toISOString();
 	const rawHeaders = [
 		{ key: "From", value: typeof from === "string" ? from : `${from.name} <${from.email}>` },
+		...(identity.replyTo ? [{ key: "Reply-To", value: identity.replyTo }] : []),
 		{ key: "To", value: addresses(recipients, true) },
 		...(copies.length ? [{ key: "Cc", value: addresses(copies, true) }] : []),
 		...(blindCopies.length ? [{ key: "Bcc", value: addresses(blindCopies, true) }] : []),
@@ -176,16 +189,16 @@ async function submit(c: AppContext, mode: "new" | "reply" | "forward") {
 		...Object.entries(originalMsgId ? buildThreadingHeaders(originalMsgId, references) : {}).map(([key, value]) => ({ key, value })),
 	];
 	try {
-		await stub.completeSend(requestId, draft_id ?? null, draft_revision, {
-			id: messageId, subject, sender: sender.fromEmail, recipient: addresses(recipients).toLowerCase(),
+		await stub.completeSend(requestId, reservation.token, draft_id ?? null, draft_revision, {
+			id: messageId, subject, sender: identity.email, recipient: addresses(recipients).toLowerCase(), identity_id: selected,
 			cc: addresses(copies).toLowerCase() || null, bcc: addresses(blindCopies).toLowerCase() || null,
 			date, body: html || text || "", in_reply_to: originalMsgId, thread_id: threadId,
 			email_references: references.length ? JSON.stringify(references) : null,
 			message_id: providerId, raw_headers: JSON.stringify(rawHeaders),
 		}, stored);
 	} catch (error) {
-		console.error("Provider accepted email but recording it failed", error);
-		await stub.stopSend(requestId).catch(() => {});
+		logFailure("record-accepted-email", error, c.var.requestId);
+		await stub.stopSend(requestId, reservation.token).catch(() => {});
 		return c.json({ status: "accepted", error: "The provider accepted the email, but Sent could not be updated. Do not resend." }, 502);
 	}
 	return c.json({ id: messageId, status: "sent" }, 202);

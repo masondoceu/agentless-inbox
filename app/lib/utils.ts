@@ -1,5 +1,6 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 /**
@@ -141,7 +142,7 @@ export function getSignatureBlock(settings?: {
 		// (bold, italic, links, etc.) while stripping scripts and event handlers.
 		// Text signatures are HTML-escaped since they have no formatting.
 		const content = sig.html
-			? DOMPurify.sanitize(sig.html)
+			? DOMPurify.sanitize(sig.html, { FORBID_TAGS: ["img", "style", "iframe", "video", "audio", "object", "embed"] })
 			: escapeHtml(sig.text || "");
 		return `<div data-mail-signature>${content}</div>`;
 	}
@@ -153,7 +154,12 @@ export function changeSignature(body: string, oldSignature: string, newSignature
 	template.innerHTML = body;
 	const previous = template.content.querySelector("[data-mail-signature]");
 	if (!previous) return body + newSignature;
-	if (htmlToPlainText(previous.innerHTML) !== htmlToPlainText(oldSignature)) {
+	const original = document.createElement("template");
+	original.innerHTML = oldSignature;
+	const block = original.content.querySelector("[data-mail-signature]");
+	const unchanged = block && (previous.innerHTML === block.innerHTML ||
+		(!block.children.length && previous.innerHTML === `<p>${block.innerHTML}</p>`));
+	if (!unchanged) {
 		previous.removeAttribute("data-mail-signature");
 		previous.insertAdjacentHTML("afterend", newSignature);
 	} else {
@@ -185,31 +191,6 @@ export function buildQuotedReplyBlock(
 	return `<br><blockquote style="border-left: 2px solid #ccc; margin: 0; padding-left: 1em; color: #666;">On ${formattedDate}, ${escapedSender} wrote:<br><br>${bodyToQuote}</blockquote>`;
 }
 
-/**
- * Rewrite CID references in email HTML to API URLs for inline images.
- * Replaces `src="cid:image001@example.com"` with the attachment API endpoint.
- */
-export function rewriteInlineImages(
-	body: string,
-	mailboxId: string,
-	emailId: string,
-	attachments?: { id: string; content_id?: string | null; disposition?: string | null }[],
-): string {
-	if (!body || !attachments?.length) return body;
-	let result = body;
-	for (const att of attachments) {
-		if (att.disposition === "inline" && att.content_id) {
-			const url = `/api/v1/mailboxes/${mailboxId}/emails/${emailId}/attachments/${att.id}`;
-			// Strip angle brackets from content_id if present
-			const cid = att.content_id.startsWith("<")
-				? att.content_id.slice(1, -1)
-				: att.content_id;
-			result = result.replace(new RegExp(`cid:${cid.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "gi"), url);
-		}
-	}
-	return result;
-}
-
 export function getNonInlineAttachments(attachments?: Attachment[]): Attachment[] {
 	return attachments?.filter((attachment) => attachment.disposition !== "inline") ?? [];
 }
@@ -230,7 +211,10 @@ export function correspondentAddresses(email: Email) {
 export function inlineImageUrls(mailboxId: string, emailId: string, attachments?: Attachment[]) {
 	return (attachments || []).filter((file) => file.disposition === "inline" && file.content_id
 		&& /^image\/(png|jpeg|gif|webp|avif|bmp)$/i.test(file.mimetype))
-		.map((file) => getAttachmentUrl(mailboxId, emailId, file.id));
+		.map((file): [string, string] => [
+			file.content_id!.replace(/^<|>$/g, "").toLowerCase(),
+			getAttachmentUrl(mailboxId, emailId, file.id),
+		]);
 }
 
 export function getAttachmentUrl(
@@ -238,7 +222,7 @@ export function getAttachmentUrl(
 	emailId: string,
 	attachmentId: string,
 ): string {
-	return `/api/v1/mailboxes/${mailboxId}/emails/${emailId}/attachments/${attachmentId}`;
+	return `/api/v1/mailboxes/${encodeURIComponent(mailboxId)}/emails/${encodeURIComponent(emailId)}/attachments/${encodeURIComponent(attachmentId)}`;
 }
 
 export function downloadFile(url: string, filename: string) {

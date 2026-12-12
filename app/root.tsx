@@ -1,31 +1,41 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import {
-	Button,
-	Empty,
 	LinkProvider,
 	Loader,
 	Toasty,
 	TooltipProvider,
 } from "@cloudflare/kumo";
-import { WarningIcon } from "@phosphor-icons/react";
-import { MutationCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { forwardRef, useState } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { forwardRef, useEffect, useState } from "react";
 import {
 	isRouteErrorResponse,
 	Links,
-	Meta,
 	Outlet,
 	Link as RouterLink,
 	Scripts,
 	ScrollRestoration,
+	useLocation,
+	useLoaderData,
+	type LoaderFunctionArgs,
 } from "react-router";
-import { ApiError } from "~/services/api";
+import api, { ApiError } from "~/services/api";
 import MailActivityMonitor from "~/components/MailActivityMonitor";
-import { initialAppearance } from "~/hooks/usePreferences";
+import { initialAppearance } from "shared/recovery";
+import { FatalRecovery, ViewBoundary } from "~/components/Recovery";
+import { bootstrapGuard } from "~/lib/bootstrap-recovery";
+import { bindSession, invalidateSession, sessionInvalid } from "~/lib/session";
 import "./index.css";
+
+export function loader({ context }: LoaderFunctionArgs) {
+	const configured = context.cloudflare.env.SOURCE_URL;
+	const url = configured && URL.canParse(configured) ? new URL(configured) : null;
+	const sourceUrl = url?.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash ? url.href : null;
+	return { session: context.cloudflare.session, sourceUrl };
+}
 
 function makeQueryClient() {
 	return new QueryClient({
@@ -42,13 +52,6 @@ function makeQueryClient() {
 				},
 			},
 		},
-		mutationCache: new MutationCache({
-			onError: (error) => {
-				// Global fallback for mutations that don't handle errors themselves.
-				// Consumers using mutateAsync + try/catch handle their own errors.
-				console.error("Mutation failed:", error);
-			},
-		}),
 	});
 }
 
@@ -93,11 +96,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
 				/>
 				<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 				<title data-inbox-title>Agentless Inbox</title>
-				<Meta />
 				<Links />
 			</head>
 			<body className="bg-kumo-recessed text-kumo-default antialiased">
 				{children}
+				<FatalRecovery hidden bootstrap />
+				<noscript><p className="p-4">Enable JavaScript to open Agentless Inbox.</p></noscript>
+				<script dangerouslySetInnerHTML={{ __html: bootstrapGuard }} />
 				<ScrollRestoration />
 				<Scripts />
 			</body>
@@ -117,13 +122,48 @@ export default function App() {
 	// Use useState to ensure each SSR request gets a fresh client while the
 	// browser reuses the same singleton across navigations.
 	const [queryClient] = useState(getQueryClient);
+	const { session, sourceUrl } = useLoaderData<typeof loader>();
+	const [unavailable, setUnavailable] = useState(sessionInvalid);
+	bindSession(session);
+	const { pathname, search } = useLocation();
+	useEffect(() => {
+		document.documentElement.dataset.appReady = "true";
+		delete document.body.dataset.appFailed;
+		const recovery = document.getElementById("bootstrap-recovery");
+		if (recovery) recovery.hidden = true;
+	}, []);
+	useEffect(() => {
+		const invalid = () => {
+			queryClient.clear();
+			setUnavailable(true);
+		};
+		const check = () => { if (!document.hidden && !sessionInvalid()) void api.session().catch(() => {}); };
+		const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) invalidateSession(true); };
+		const timer = window.setInterval(check, 20_000);
+		window.addEventListener("agentless-session-invalid", invalid);
+		window.addEventListener("focus", check);
+		window.addEventListener("online", check);
+		window.addEventListener("pageshow", onPageShow);
+		document.addEventListener("visibilitychange", check);
+		return () => {
+			window.clearInterval(timer);
+			window.removeEventListener("agentless-session-invalid", invalid);
+			window.removeEventListener("focus", check);
+			window.removeEventListener("online", check);
+			window.removeEventListener("pageshow", onPageShow);
+			document.removeEventListener("visibilitychange", check);
+		};
+	}, [queryClient]);
+	if (unavailable || session.status !== "active") {
+		return <FatalRecovery sourceUrl={sourceUrl} title={unavailable ? "Sign in to continue" : session.status === "pending" ? "Account awaiting approval" : "Account disabled"} />;
+	}
 	return (
 		<QueryClientProvider client={queryClient}>
 			<LinkProvider component={KumoLink}>
 				<TooltipProvider>
 					<Toasty>
-						<MailActivityMonitor />
-						<Outlet />
+						<ViewBoundary fallback="Mailbox updates are unavailable."><MailActivityMonitor /></ViewBoundary>
+						<ViewBoundary resetKey={pathname + search} fallback="This page could not be displayed."><Outlet /></ViewBoundary>
 					</Toasty>
 				</TooltipProvider>
 			</LinkProvider>
@@ -132,41 +172,8 @@ export default function App() {
 }
 
 export function ErrorBoundary({ error }: { error: unknown }) {
-	let title = "Something went wrong";
-	let description = "An unexpected error occurred. Please try again.";
-	let status: number | null = null;
-
-	if (isRouteErrorResponse(error)) {
-		status = error.status;
-		if (error.status === 404) {
-			title = "Page not found";
-			description =
-				"The page you're looking for doesn't exist or has been moved.";
-		} else {
-			title = `Error ${error.status}`;
-			description = error.statusText || description;
-		}
-	} else if (error instanceof Error && import.meta.env.DEV) {
-		description = error.message;
-	}
-
-	return (
-		<div className="flex items-center justify-center min-h-screen p-8">
-			<Empty
-				icon={<WarningIcon size={48} className="text-kumo-inactive" />}
-				title={status === 404 ? "404 — Page not found" : title}
-				description={description}
-				contents={
-					<Button
-						variant="primary"
-						onClick={() => {
-							window.location.href = "/";
-						}}
-					>
-						Go Home
-					</Button>
-				}
-			/>
-		</div>
-	);
+	const status = isRouteErrorResponse(error) ? error.status : 500;
+	return <FatalRecovery
+		title={status === 404 ? "Page not found" : status === 401 ? "Sign in to continue" : status === 403 ? "Access denied" : undefined}
+		error={error} />;
 }

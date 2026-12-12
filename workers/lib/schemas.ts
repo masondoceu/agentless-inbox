@@ -1,5 +1,6 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import { z } from "zod";
@@ -63,6 +64,8 @@ export const ErrorResponseSchema = z.object({
 	error: z.string(),
 });
 
+export const SendingIdentityId = z.union([z.literal("primary"), z.string().uuid()]);
+
 export const SendEmailRequestSchema = z
 	.object({
 		to: RecipientFieldSchema,
@@ -82,6 +85,7 @@ export const SendEmailRequestSchema = z
 		request_id: z.string().min(1).max(128).optional(),
 		draft_id: DraftIdSchema.optional(),
 		draft_revision: z.number().int().nonnegative().optional(),
+		identity_id: SendingIdentityId.optional(),
 	})
 	.refine((data) => data.html || data.text || data.attachments?.length || data.draft_id, {
 		message: "Either 'html' or 'text' must be provided",

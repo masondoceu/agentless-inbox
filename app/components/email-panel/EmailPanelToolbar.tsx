@@ -1,5 +1,6 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import { Button, DropdownMenu, Tooltip } from "@cloudflare/kumo";
@@ -26,6 +27,7 @@ interface EmailPanelToolbarProps {
 	mailboxId?: string;
 	isDraftFolder: boolean;
 	isSending: boolean;
+	readOnly?: boolean;
 	moveToFolders: Folder[];
 	lastReceivedMessage?: Email;
 	onBack: () => void;
@@ -47,6 +49,7 @@ export default function EmailPanelToolbar({
 	mailboxId,
 	isDraftFolder,
 	isSending,
+	readOnly,
 	moveToFolders,
 	onBack,
 	onSendDraft,
@@ -75,7 +78,7 @@ export default function EmailPanelToolbar({
 				className="md:hidden shrink-0"
 			/>
 
-			{isDraftFolder ? (
+			{!readOnly && (isDraftFolder ? (
 				<>
 					<Button
 						variant="primary"
@@ -128,8 +131,9 @@ export default function EmailPanelToolbar({
 						/>
 					</Tooltip>
 				</>
-			)}
+			))}
 
+			{!readOnly && <>
 			<div className="h-5 w-px bg-kumo-fill mx-0.5" />
 
 			<Tooltip content={email.starred ? "Unstar" : "Star"} side="bottom" asChild>
@@ -161,6 +165,7 @@ export default function EmailPanelToolbar({
 			</Tooltip>
 
 			<MoveToFolderMenu folders={moveToFolders} onMove={onMove} />
+			</>}
 
 			<div className="ml-auto flex items-center gap-0.5">
 				<Tooltip content="View source" side="bottom" asChild>
@@ -173,7 +178,7 @@ export default function EmailPanelToolbar({
 						aria-label="View source"
 					/>
 				</Tooltip>
-				<Tooltip content="Delete" side="bottom" asChild>
+				{!readOnly && <Tooltip content="Delete" side="bottom" asChild>
 					<Button
 						variant="ghost"
 						shape="square"
@@ -182,7 +187,7 @@ export default function EmailPanelToolbar({
 						onClick={onDelete}
 						aria-label="Delete"
 					/>
-				</Tooltip>
+				</Tooltip>}
 				<Tooltip content="Close" side="bottom" asChild>
 					<Button
 						variant="ghost"

@@ -1,17 +1,20 @@
-import { Banner, Button, Dialog, Loader, useKumoToastManager } from "@cloudflare/kumo";
+import { Button, Dialog, Loader, useKumoToastManager } from "@cloudflare/kumo";
 import { ArrowClockwiseIcon, CaretLeftIcon, CaretRightIcon, StarIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
 import { formatListDate } from "shared/dates";
+import { canWriteMail } from "shared/identity";
 import ComposeEmail from "~/components/ComposeEmail";
 import EmailPanel from "~/components/EmailPanel";
+import { RequestProblem } from "~/components/Recovery";
 import MailboxSplitView from "~/components/MailboxSplitView";
 import { SelectionBar, SelectionCheckbox } from "~/components/MessageSelection";
 import { useUIStore, type ComposeOptions } from "~/hooks/useUIStore";
 import { useMessageNavigation } from "~/hooks/useMailShortcuts";
 import { recoverDraft, type DraftSnapshot } from "~/lib/compose-drafts";
 import { parseSearchQuery } from "~/lib/search-parser";
+import { userStorageKey } from "~/lib/session";
 import { getSnippetText } from "~/lib/utils";
 import { useMarkThreadRead, useUpdateEmail } from "~/queries/emails";
 import { queryKeys } from "~/queries/keys";
@@ -21,13 +24,14 @@ import type { Email } from "~/types";
 import { MailboxLayout } from "./mailbox";
 
 type OriginEmail = Email & { mailboxId: string };
-const senderKey = "agentless-unified-sender";
 const rowKey = (email: OriginEmail) => JSON.stringify([email.mailboxId, email.id]);
 
 export default function InboxesRoute() {
 	const [search] = useSearchParams();
 	const query = search.get("q")?.trim() || "";
-	const { data: boxes = [] } = useMailboxes();
+	const { data: grants = [] } = useMailboxes();
+	const boxes = grants.filter(({ role }) => canWriteMail(role));
+	const senderKey = userStorageKey("agentless-unified-sender");
 	const { isComposeModalOpen, composeKey, openComposeModal, closeComposeModal } = useUIStore();
 	const [sender, setSender] = useState<string>();
 	const [choosing, setChoosing] = useState(false);
@@ -47,11 +51,12 @@ export default function InboxesRoute() {
 			setRecoveryChecked(true);
 		}).catch(() => { if (!cancelled) setRecoveryChecked(true); });
 		return () => { cancelled = true; };
-	}, [boxes, choosing, openComposeModal, recoveryChecked]);
+	}, [boxes, choosing, openComposeModal, recoveryChecked, senderKey]);
 
 	useEffect(() => () => useUIStore.getState().closeComposeModal(), []);
 
 	function open(mailboxId: string, options: ComposeOptions = { mode: "new" }) {
+		if (!boxes.some(({ id }) => id === mailboxId)) return;
 		setRecoveryChecked(true);
 		setChoosing(false);
 		setSender(mailboxId);
@@ -84,12 +89,11 @@ export default function InboxesRoute() {
 		: null;
 
 	return (
-		<MailboxLayout aggregate onCompose={() => {
-			if (!boxes.length) return;
+		<MailboxLayout aggregate onCompose={boxes.length ? () => {
 			closeComposeModal();
 			setChoosing(true);
 			setRecoveryChecked(true);
-		}} modal={modal}>
+		} : undefined} modal={modal}>
 			<InboxRows key={query} query={query} onCompose={open} />
 		</MailboxLayout>
 	);
@@ -103,7 +107,7 @@ function InboxRows({ query, onCompose }: { query: string; onCompose: (mailboxId:
 	const params = query ? Object.fromEntries(Object.entries(parseSearchQuery(query)).flatMap(([key, value]) =>
 		value !== undefined ? [[key, String(value)]] : [],
 	)) : {};
-	const { data, isPending, isError, refetch } = useQuery({
+	const { data, isPending, error, refetch } = useQuery({
 		queryKey: queryKeys.inboxes(view, query, cursor),
 		queryFn: ({ signal }) => api.unified(view, params, cursor, signal),
 	});
@@ -116,16 +120,18 @@ function InboxRows({ query, onCompose }: { query: string; onCompose: (mailboxId:
 	const qc = useQueryClient();
 	const update = useUpdateEmail();
 	const markRead = useMarkThreadRead();
+	const { data: boxes = [] } = useMailboxes();
+	const canChange = (mailbox: string) => canWriteMail(boxes.find(({ id }) => id === mailbox)?.role);
 
 	function openRow(email: OriginEmail) {
 		setOpened(email);
-		if (!email.read || (email.thread_unread_count || 0) > 0) {
+		if (canChange(email.mailboxId) && (!email.read || (email.thread_unread_count || 0) > 0)) {
 			if (view === "inbox" && email.thread_id && (email.thread_count || 0) > 1) markRead.mutate({ mailboxId: email.mailboxId, threadId: email.thread_id });
 			else update.mutate({ mailboxId: email.mailboxId, id: email.id, data: { read: true } });
 		}
 	}
 
-	const rowSelection = rows.map((item) => ({ ...item, id: rowKey(item) }));
+	const rowSelection = rows.filter(({ mailboxId }) => canChange(mailboxId)).map((item) => ({ ...item, id: rowKey(item) }));
 	const includesPermanent = rowSelection.some((item) => selected.has(item.id) && ["trash", "draft"].includes(item.folder_id || ""));
 	async function applySelection() {
 		if (!selected.size || !bulkAction || working) return;
@@ -164,7 +170,9 @@ function InboxRows({ query, onCompose }: { query: string; onCompose: (mailboxId:
 			return next;
 		}),
 	};
-	useMessageNavigation(rows, opened && rowKey(opened), rowKey, openRow, selection.selectRow);
+	useMessageNavigation(rows, opened && rowKey(opened), rowKey, openRow, (id) => {
+		if (rowSelection.some((row) => row.id === id)) selection.selectRow(id);
+	});
 
 	function nextPage() {
 		if (!data?.next) return;
@@ -193,16 +201,16 @@ function InboxRows({ query, onCompose }: { query: string; onCompose: (mailboxId:
 			<SelectionBar selection={selection} />
 			<div className="flex-1 overflow-auto">
 				{isPending ? <div className="flex justify-center p-8"><Loader /></div> :
-					isError ? <div className="p-4"><Banner variant="error" text="Could not load this page." /><Button variant="secondary" onClick={() => refetch()}>Retry</Button></div> :
+					error ? <RequestProblem error={error} fallback="Could not load this page." onRetry={() => void refetch()} /> :
 					rows.length === 0 ? <p className="py-12 text-center text-sm text-kumo-subtle">{query ? "No results found" : "Your inboxes are empty"}</p> :
-					rows.map((email, index) => {
+					rows.map((email) => {
 						const key = rowKey(email);
 						const unread = email.thread_unread_count ?? Number(!email.read);
 						return <div key={key} data-mail-list-item className={`flex items-center gap-2 border-b border-kumo-line px-3 py-2 ${opened && rowKey(opened) === key ? "bg-kumo-tint" : ""}`}>
-							<SelectionCheckbox selection={selection} email={rowSelection[index]} />
-							<Button size="xs" variant="ghost" shape="square" aria-label={email.starred ? "Remove star" : "Star"}
+							{canChange(email.mailboxId) && <SelectionCheckbox selection={selection} email={{ ...email, id: key }} />}
+							{canChange(email.mailboxId) && <Button size="xs" variant="ghost" shape="square" aria-label={email.starred ? "Remove star" : "Star"}
 								icon={<StarIcon size={16} weight={email.starred ? "fill" : "regular"} />}
-								onClick={() => update.mutate({ mailboxId: email.mailboxId, id: email.id, data: { starred: !email.starred } })} />
+								onClick={() => update.mutate({ mailboxId: email.mailboxId, id: email.id, data: { starred: !email.starred } })} />}
 							<button type="button" data-mail-row={key} className="min-w-0 flex-1 rounded px-1 py-1 text-left hover:bg-kumo-tint"
 								onClick={() => openRow(email)}>
 								<div className="flex items-baseline gap-2">

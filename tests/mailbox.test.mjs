@@ -158,7 +158,7 @@ test("a local simulator response without a receipt does not record a send", asyn
 	const id = "draft-no-receipt";
 	await api(first + "/drafts", 201, post({ draft_id: id, revision: 0, body: "local mail" }));
 	const payload = { from: one, to: "recipient@example.net", subject: "No receipt", text: "local mail", draft_id: id, draft_revision: 1, request_id: id };
-	assert.equal((await api(first + "/emails", 502, post(payload))).status, "uncertain");
+	assert.equal((await api(first + "/emails", 502, post(payload, sending(id, "no-receipt")))).status, "uncertain");
 	await api(first + "/emails/" + id, 200);
 	const sent = await api(first + "/emails?folder=sent", 200);
 	assert.ok(sent.emails.every((email) => email.subject !== "No receipt"));

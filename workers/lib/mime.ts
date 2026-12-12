@@ -2,6 +2,8 @@ import PostalMime from "postal-mime";
 import { MAX_BODY_BYTES, MAX_MIME_BYTES } from "../../shared/mail-limits";
 import { Folders } from "../../shared/folders";
 import type { Env } from "../types";
+import { identityRegistry } from "../identity";
+import { validMailboxId } from "./mailbox";
 import { bodyKey, cleanStagedObjects, mimeKey, putAttachment, type StoredAttachment } from "./attachments";
 
 export async function readMime(stream: ReadableStream<Uint8Array> | null, size?: number) {
@@ -39,9 +41,7 @@ function originalHeaders(bytes: Uint8Array) {
 	return boundary ? prefix.slice(0, boundary.index) : null;
 }
 
-export function hasMimeHeaders(bytes: Uint8Array) {
-	return /^[\w-]+:/m.test(originalHeaders(bytes) || "");
-}
+export class InvalidMime extends Error {}
 
 function messageIds(value?: string) {
 	return (value?.match(/<[^>]+>|[^<>\s]+/g) || []).map((id) => id.replace(/^<|>$/g, "")).filter((id) => id.length <= 998).slice(-50);
@@ -53,7 +53,11 @@ function addresses(items: { address?: string }[] | undefined) {
 
 export async function ingestMime(bytes: Uint8Array<ArrayBuffer>, mailboxId: string, env: Env, envelope: string | null) {
 	const headers = originalHeaders(bytes);
-	const parsed = await new PostalMime({ maxNestingDepth: 20, maxHeadersSize: 128 * 1024 }).parse(bytes.buffer);
+	if (!/^[\w-]+:/m.test(headers || "")) throw new InvalidMime();
+	const parsed = await new PostalMime({ maxNestingDepth: 20, maxHeadersSize: 128 * 1024 }).parse(bytes.buffer).catch(() => {
+		throw new InvalidMime();
+	});
+	if (parsed.attachments.length > 100) throw new InvalidMime();
 	const stub = env.MAILBOX.get(env.MAILBOX.idFromName(mailboxId));
 	const hash = envelope ? await crypto.subtle.digest("SHA-256", bytes) : null;
 	const ingestKey = hash ? Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("") : null;
@@ -80,7 +84,8 @@ export async function ingestMime(bytes: Uint8Array<ArrayBuffer>, mailboxId: stri
 			await env.BUCKET.put(bodyKey(id), body);
 		}
 		for (const att of parsed.attachments) {
-			const content = typeof att.content === "string" ? new TextEncoder().encode(att.content) : att.content;
+			const content = typeof att.content === "string" ? new TextEncoder().encode(att.content) :
+				att.content instanceof Uint8Array ? Uint8Array.from(att.content) : att.content;
 			attachments.push(await putAttachment(env.BUCKET, stub, keys, id, {
 				filename: att.filename || "untitled", mimetype: att.mimeType,
 				content_id: att.contentId || null, disposition: att.disposition || "attachment",
@@ -92,7 +97,7 @@ export async function ingestMime(bytes: Uint8Array<ArrayBuffer>, mailboxId: stri
 			date: new Date().toISOString(), body: externalBody ? body.slice(0, 300) : body,
 			in_reply_to: inReplyTo, email_references: ids.length ? JSON.stringify(ids) : null,
 			thread_id: threadId, message_id: messageIds(parsed.messageId)[0] || null,
-			raw_headers: headers, external_body: Number(externalBody), has_original: 1, ingest_key: ingestKey,
+			raw_headers: headers, external_body: Number(externalBody), has_original: 1, ingest_key: ingestKey, envelope_to: envelope,
 		}, attachments);
 		if (inserted) return id;
 		await cleanStagedObjects(stub, keys);
@@ -108,8 +113,7 @@ type InboundEvent = Pick<ForwardableEmailMessage, "to" | "raw" | "rawSize" | "se
 export async function receiveEmail(event: InboundEvent, env: Env) {
 	const envelope = event.to.trim().toLowerCase();
 	const addresses = (env.EMAIL_ADDRESSES as string[]).map((address) => address.toLowerCase());
-	const aliases: Record<string, string> = env.EMAIL_ALIASES ?? {};
-	const target = Object.hasOwn(aliases, envelope) ? aliases[envelope].toLowerCase() : envelope;
+	const target = validMailboxId(envelope) ? await identityRegistry(env).routeInbound(envelope) : null;
 	if (!target || (addresses.length && !addresses.includes(target)) || !(await env.BUCKET.head(`mailboxes/${target}.json`))) {
 		event.setReject("Mailbox unavailable");
 		return;
@@ -119,5 +123,9 @@ export async function receiveEmail(event: InboundEvent, env: Env) {
 		event.setReject("Invalid or oversized email");
 		return;
 	}
-	await ingestMime(bytes, target, env, envelope);
+	try { await ingestMime(bytes, target, env, envelope); }
+	catch (error) {
+		if (error instanceof InvalidMime) event.setReject("Invalid or oversized email.");
+		else throw error;
+	}
 }

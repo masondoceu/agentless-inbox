@@ -1,5 +1,6 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import { PaperclipIcon, FileIcon, ImageIcon } from "@phosphor-icons/react";
@@ -41,7 +42,7 @@ export default function EmailAttachmentList({
 			<div className="flex flex-wrap gap-2">
 				{files.map((attachment) => {
 					const url = getAttachmentUrl(mailboxId, emailId, attachment.id);
-					const isImage = attachment.mimetype?.startsWith("image/");
+					const isImage = /^image\/(png|jpeg|gif|webp|avif|bmp)$/i.test(attachment.mimetype || "");
 
 					if (isImage && onPreviewImage) {
 						return (

@@ -1,3 +1,4 @@
+/* modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb) */
 @source "../node_modules/@cloudflare/kumo/dist/**/*.{js,jsx,ts,tsx}";
 @import "@cloudflare/kumo/styles/tailwind";
 @import "tailwindcss";

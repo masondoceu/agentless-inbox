@@ -1,5 +1,6 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import { Badge, Button, Loader, Pagination, Tooltip } from "@cloudflare/kumo";
@@ -9,10 +10,13 @@ import { useNavigate, useParams, useSearchParams } from "react-router";
 import { SelectionBar, SelectionCheckbox, useMessageSelection } from "~/components/MessageSelection";
 import { useFolders } from "~/queries/folders";
 import MailboxSplitView from "~/components/MailboxSplitView";
+import { RequestProblem } from "~/components/Recovery";
 import { formatListDate, getSnippetText } from "~/lib/utils";
 import { useUpdateEmail } from "~/queries/emails";
 import { useSearchEmails, SEARCH_PAGE_SIZE } from "~/queries/search";
 import { useUIStore } from "~/hooks/useUIStore";
+import { canWriteMail, mailboxSegment } from "shared/identity";
+import { useMailbox } from "~/queries/mailboxes";
 import { useMessageNavigation } from "~/hooks/useMailShortcuts";
 import type { Email } from "~/types";
 
@@ -34,6 +38,7 @@ function highlightTerms(text: string, query: string): React.ReactNode {
 
 export default function SearchResultsRoute() {
 	const { mailboxId } = useParams<{ mailboxId: string }>();
+	const writable = canWriteMail(useMailbox(mailboxId).data?.role);
 	const [searchParams] = useSearchParams();
 	const navigate = useNavigate();
 	const { selectedEmailId, isComposing, selectEmail, closePanel } = useUIStore();
@@ -58,7 +63,7 @@ export default function SearchResultsRoute() {
 		closePanel();
 	}, [closePanel, searchChanged, searchKey]);
 
-	const { data: searchData, isLoading } = useSearchEmails(
+	const { data: searchData, isLoading, error: searchError, refetch } = useSearchEmails(
 		mailboxId,
 		urlQuery,
 		currentPage,
@@ -67,10 +72,10 @@ export default function SearchResultsRoute() {
 	const totalCount = searchData?.totalCount ?? 0;
 	const isPanelOpen = selectedEmailId !== null || isComposing;
 
-	const handleRowClick = (email: Email) => { selectEmail(email.id); if (!email.read && mailboxId) updateEmail.mutate({ mailboxId, id: email.id, data: { read: true } }); };
+	const handleRowClick = (email: Email) => { selectEmail(email.id); if (writable && !email.read && mailboxId) updateEmail.mutate({ mailboxId, id: email.id, data: { read: true } }); };
 	const { data: folders = [] } = useFolders(mailboxId);
 	const selection = useMessageSelection(mailboxId, results, folders, JSON.stringify([urlQuery, currentPage]));
-	useMessageNavigation(results, selectedEmailId, (email) => email.id, handleRowClick, selection.selectRow);
+	useMessageNavigation(results, selectedEmailId, (email) => email.id, handleRowClick, (id) => { if (writable) selection.selectRow(id); });
 
 	const folderDisplayName = (name: string | null | undefined): string => { if (!name) return ""; const map: Record<string, string> = { inbox: "Inbox", sent: "Sent", draft: "Drafts", archive: "Archive", trash: "Trash" }; return map[name.toLowerCase()] || name; };
 
@@ -81,12 +86,13 @@ export default function SearchResultsRoute() {
 		>
 			<>
 				<div className="flex items-center gap-2 px-4 py-3.5 border-b border-kumo-line shrink-0 md:px-5">
-					<Tooltip content="Back to inbox" side="bottom" asChild><Button variant="ghost" shape="square" size="sm" icon={<ArrowLeftIcon size={18} />} onClick={() => navigate(`/mailbox/${mailboxId}/emails/inbox`)} aria-label="Back to inbox" /></Tooltip>
+					<Tooltip content="Back to inbox" side="bottom" asChild><Button variant="ghost" shape="square" size="sm" icon={<ArrowLeftIcon size={18} />} onClick={() => navigate(`/mailbox/${mailboxSegment(mailboxId!)}/emails/inbox`)} aria-label="Back to inbox" /></Tooltip>
 					<div className="min-w-0 flex-1"><h1 className="text-lg font-semibold text-kumo-default truncate">Search Results</h1>{!isLoading && <span className="text-sm text-kumo-subtle">{totalCount} result{totalCount !== 1 ? "s" : ""}{urlQuery ? ` for "${urlQuery}"` : ""}</span>}</div>
 				</div>
-				<SelectionBar selection={selection} />
+				{writable && <SelectionBar selection={selection} />}
 				<div className="flex-1 overflow-y-auto">
-					{isLoading ? <div className="flex justify-center py-16"><Loader size="lg" /></div> : results.length === 0 ? (
+					{searchError && <RequestProblem error={searchError} fallback="Could not load results." onRetry={() => void refetch()} />}
+					{isLoading ? <div className="flex justify-center py-16"><Loader size="lg" /></div> : results.length === 0 ? !searchError && (
 						<div className="flex flex-col items-center justify-center py-24 px-6 text-center">
 							<div className="mb-4"><MagnifyingGlassIcon size={48} weight="thin" className="text-kumo-subtle" /></div>
 							<h3 className="text-base font-semibold text-kumo-default mb-1.5">No results found</h3>
@@ -100,7 +106,7 @@ export default function SearchResultsRoute() {
 							const folderName = (email as Email & { folder_name?: string }).folder_name;
 							return (
 								<div key={email.id} role="button" data-mail-row={email.id} tabIndex={0} onClick={() => handleRowClick(email)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); handleRowClick(email); } }} className={`group flex items-center gap-3 w-full text-left cursor-pointer transition-colors border-b border-kumo-line px-4 py-2.5 md:px-5 md:py-3 ${isPanelOpen ? "md:px-4 md:py-2.5" : ""} ${isSelected ? "bg-kumo-tint" : "hover:bg-kumo-tint"}`}>
-									<SelectionCheckbox selection={selection} email={email} />
+									{writable && <SelectionCheckbox selection={selection} email={email} />}
 									<div className="w-2.5 shrink-0 flex justify-center">{!email.read && <div className="h-2 w-2 rounded-full bg-kumo-brand" />}</div>
 									<div className="min-w-0 flex-1">
 										<div className="flex items-center gap-2"><span className={`truncate text-sm ${!email.read ? "font-semibold text-kumo-default" : "text-kumo-strong"}`}>{highlightTerms(email.sender.split("@")[0], urlQuery)}</span>{folderName && <Badge variant="outline">{folderDisplayName(folderName)}</Badge>}<span className="text-sm text-kumo-subtle shrink-0 ml-auto">{formatListDate(email.date)}</span></div>

@@ -1,3 +1,4 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
 	"name": "agentless-inbox",
@@ -35,6 +36,10 @@
 			{
 				"name": "MAILBOX",
 				"class_name": "MailboxDO"
+			},
+			{
+				"name": "IDENTITY",
+				"class_name": "IdentityDO"
 			}
 		]
 	},
@@ -44,6 +49,10 @@
 			"new_sqlite_classes": [
 				"MailboxDO"
 			]
+		},
+		{
+			"tag": "v2",
+			"new_sqlite_classes": ["IdentityDO"]
 		}
 	]
 }

@@ -1,5 +1,6 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import { Button, Pagination, Tooltip, useKumoToastManager } from "@cloudflare/kumo";
@@ -23,6 +24,7 @@ import { Folders, getFolderDisplayName } from "shared/folders";
 import { formatListDate } from "shared/dates";
 import { SelectionBar, SelectionCheckbox, useMessageSelection } from "~/components/MessageSelection";
 import MailboxSplitView from "~/components/MailboxSplitView";
+import { requestProblem, RequestProblem } from "~/components/Recovery";
 import { getSnippetText } from "~/lib/utils";
 import {
 	useDeleteEmail,
@@ -35,6 +37,8 @@ import { MAX_MIME_BYTES } from "shared/mail-limits";
 import { useFolders } from "~/queries/folders";
 import { queryKeys } from "~/queries/keys";
 import { useUIStore } from "~/hooks/useUIStore";
+import { canWriteMail } from "shared/identity";
+import { useMailbox } from "~/queries/mailboxes";
 import { useMessageNavigation } from "~/hooks/useMailShortcuts";
 import type { Email } from "~/types";
 
@@ -111,7 +115,7 @@ function FolderEmptyState({
 	onCompose,
 }: {
 	folder?: string;
-	onCompose: () => void;
+	onCompose?: () => void;
 }) {
 	const config = (folder && FOLDER_EMPTY_STATES[folder]) || {
 		icon: (
@@ -130,7 +134,7 @@ function FolderEmptyState({
 			<p className="text-sm text-kumo-subtle max-w-xs mb-5">
 				{config.description}
 			</p>
-			{"showCompose" in config && config.showCompose && (
+			{onCompose && "showCompose" in config && config.showCompose && (
 				<Button
 					variant="primary"
 					size="sm"
@@ -162,6 +166,7 @@ export default function EmailListRoute() {
 	const importInput = useRef<HTMLInputElement>(null);
 	const toast = useKumoToastManager();
 
+	const writable = canWriteMail(useMailbox(mailboxId).data?.role);
 	const queryClient = useQueryClient();
 	const updateEmail = useUpdateEmail();
 	const markThreadRead = useMarkThreadRead();
@@ -179,6 +184,8 @@ export default function EmailListRoute() {
 	const {
 		data: emailData,
 		isFetching: isRefreshing,
+		error: listError,
+		refetch: refetchList,
 	} = useEmails(mailboxId, params);
 
 	const emails = emailData?.emails ?? [];
@@ -209,7 +216,7 @@ export default function EmailListRoute() {
 	}, [mailboxId, folder, closePanel]);
 
 	const importMessage = async (file?: File) => {
-		if (!mailboxId || !file) return;
+		if (!writable || !mailboxId || !file) return;
 		if (!/\.eml$/i.test(file.name) || !file.size || file.size > MAX_MIME_BYTES) {
 			toast.add({ title: "Select an .eml file up to 25 MiB.", variant: "error" });
 			return;
@@ -236,14 +243,16 @@ export default function EmailListRoute() {
 			});
 	};
 
-	const handleDelete = (e: React.MouseEvent, emailId: string) => {
+	const handleDelete = (e: React.MouseEvent, email: Email) => {
 		e.preventDefault();
 		e.stopPropagation();
 		if (mailboxId) {
 			const confirmed = window.confirm("Are you sure you want to delete this email?");
 			if (!confirmed) return;
-			deleteEmail.mutate({ mailboxId, id: emailId });
-			if (selectedEmailId === emailId) closePanel();
+			deleteEmail.mutate({ mailboxId, id: email.id, revision: email.folder_id === Folders.DRAFT ? email.draft_revision : undefined }, {
+				onSuccess: () => { if (useUIStore.getState().selectedEmailId === email.id) closePanel(); },
+				onError: (error) => toast.add({ title: requestProblem(error, "Could not delete message."), variant: "error" }),
+			});
 		}
 	};
 
@@ -267,7 +276,7 @@ export default function EmailListRoute() {
 
 	const handleRowClick = (email: Email) => {
 		selectEmail(email.id);
-		if (mailboxId && hasUnread(email)) {
+		if (writable && mailboxId && hasUnread(email)) {
 			if (email.thread_id && email.thread_count && email.thread_count > 1) {
 				markThreadRead.mutate({
 					mailboxId,
@@ -283,7 +292,7 @@ export default function EmailListRoute() {
 		}
 	};
 
-	useMessageNavigation(emails, selectedEmailId, (email) => email.id, handleRowClick, selection.selectRow);
+	useMessageNavigation(emails, selectedEmailId, (email) => email.id, handleRowClick, (id) => { if (writable) selection.selectRow(id); });
 
 	useEffect(() => {
 		if (!mailboxId || !messageLink || !/^[A-Za-z0-9_-]{1,128}$/.test(messageLink) || isComposing) return;
@@ -320,7 +329,7 @@ export default function EmailListRoute() {
 						event.target.value = "";
 					}} />
 					<div className="flex items-center gap-1">
-						{folder === Folders.INBOX && <Button size="sm" variant="ghost" onClick={() => importInput.current?.click()}>Import .eml</Button>}
+						{writable && folder === Folders.INBOX && <Button size="sm" variant="ghost" onClick={() => importInput.current?.click()}>Import .eml</Button>}
 						{totalCount > 0 && (
 							<span className="text-sm text-kumo-subtle mr-2 hidden sm:inline">
 								{totalCount} conversation{totalCount !== 1 ? "s" : ""}
@@ -350,9 +359,10 @@ export default function EmailListRoute() {
 				</div>
 
 				{/* Email rows */}
-				<SelectionBar selection={selection} />
+				{writable && <SelectionBar selection={selection} />}
 
 				<div className="flex-1 overflow-y-auto">
+				{listError && <RequestProblem error={listError} fallback="Could not load messages." onRetry={() => void refetchList()} />}
 				{isRefreshing && emails.length === 0 ? (
 					<EmailListSkeleton />
 				) : emails.length > 0 ? (
@@ -378,7 +388,7 @@ export default function EmailListRoute() {
 										} ${isSelected ? "bg-kumo-tint" : "hover:bg-kumo-tint"}`}
 									>
 										{/* Unread dot */}
-										<SelectionCheckbox selection={selection} email={email} />
+										{writable && <SelectionCheckbox selection={selection} email={email} />}
 										<div className="w-2.5 shrink-0 flex justify-center">
 											{hasUnread(email) && (
 												<div className="h-2 w-2 rounded-full bg-kumo-brand" />
@@ -386,7 +396,7 @@ export default function EmailListRoute() {
 										</div>
 
 										{/* Star */}
-										<button
+										{writable && <button
 											type="button"
 											className="shrink-0 p-0.5 bg-transparent border-0 cursor-pointer"
 											onClick={(e) => {
@@ -403,7 +413,7 @@ export default function EmailListRoute() {
 														: "text-kumo-subtle hover:text-kumo-warning"
 												}
 											/>
-										</button>
+										</button>}
 
 										{/* Content */}
 										<div className="min-w-0 flex-1">
@@ -449,7 +459,7 @@ export default function EmailListRoute() {
 									</div>
 
 										{/* Hover actions */}
-										<div className="hidden group-hover:flex items-center shrink-0">
+										{writable && <div className="hidden group-hover:flex items-center shrink-0">
 											<Tooltip content={email.read ? "Mark unread" : "Mark read"} asChild>
 												<Button
 													variant="ghost"
@@ -474,19 +484,19 @@ export default function EmailListRoute() {
 													shape="square"
 													size="sm"
 													icon={<TrashIcon size={14} />}
-													onClick={(e) => handleDelete(e, email.id)}
+													onClick={(e) => handleDelete(e, email)}
 													aria-label="Delete"
 												/>
 											</Tooltip>
-										</div>
+										</div>}
 									</div>
 								);
 							})}
 						</div>
 					) : (
-						<FolderEmptyState
+						!listError && <FolderEmptyState
 							folder={folder}
-							onCompose={() => startCompose()}
+							onCompose={writable ? () => startCompose() : undefined}
 						/>
 					)}
 				</div>

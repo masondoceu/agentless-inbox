@@ -1,4 +1,4 @@
-import { Banner, Button, Input, Loader, Pagination, useKumoToastManager } from "@cloudflare/kumo";
+import { Button, Input, Loader, Pagination, useKumoToastManager } from "@cloudflare/kumo";
 import { EnvelopeSimpleIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
@@ -6,6 +6,9 @@ import { useParams } from "react-router";
 import { MAX_CONTACT_FILE, type Contact, type ContactFormat } from "shared/contacts";
 import { formatAddress } from "shared/recipients";
 import ContactEditor from "~/components/ContactEditor";
+import { RequestProblem } from "~/components/Recovery";
+import { canWriteMail } from "shared/identity";
+import { useMailbox } from "~/queries/mailboxes";
 import { useUIStore } from "~/hooks/useUIStore";
 import { queryKeys } from "~/queries/keys";
 import api from "~/services/api";
@@ -16,6 +19,7 @@ export default function ContactsRoute() {
 }
 
 function ContactDirectory({ mailboxId }: { mailboxId: string }) {
+	const writable = canWriteMail(useMailbox(mailboxId).data?.role);
 	const qc = useQueryClient();
 	const toast = useKumoToastManager();
 	const openCompose = useUIStore((state) => state.openComposeModal);
@@ -26,7 +30,7 @@ function ContactDirectory({ mailboxId }: { mailboxId: string }) {
 	const [editor, setEditor] = useState<Partial<Contact> | null>(null);
 	const [busy, setBusy] = useState(false);
 	const input = useRef<HTMLInputElement>(null);
-	const { data, isPending, isError, refetch } = useQuery({
+	const { data, isPending, error, refetch } = useQuery({
 		queryKey: queryKeys.contacts(mailboxId, query, sort, page),
 		queryFn: ({ signal }) => api.contacts(mailboxId, query, sort, page, signal),
 	});
@@ -93,7 +97,7 @@ function ContactDirectory({ mailboxId }: { mailboxId: string }) {
 		<div className="h-full overflow-auto p-4 md:p-6">
 			<div className="mb-4 flex flex-wrap items-center justify-between gap-2">
 				<h1 className="text-lg font-semibold">Contacts</h1>
-				<Button variant="primary" size="sm" icon={<PlusIcon size={16} />} onClick={() => setEditor({})}>New contact</Button>
+				{writable && <Button variant="primary" size="sm" icon={<PlusIcon size={16} />} onClick={() => setEditor({})}>New contact</Button>}
 			</div>
 			<div className="mb-3 flex flex-wrap items-center gap-2">
 				<Input aria-label="Search contacts" placeholder="Search contacts" value={query} maxLength={200} onChange={(event) => { setQuery(event.target.value); setPage(1); setSelected(new Set()); }} />
@@ -101,12 +105,12 @@ function ContactDirectory({ mailboxId }: { mailboxId: string }) {
 					<option value="name">Name</option><option value="email">Email</option><option value="updated">Recently updated</option>
 				</select>
 				<input ref={input} hidden type="file" accept=".csv,.vcf,.vcard" onChange={(event) => { void importFile(event.target.files?.[0]); event.target.value = ""; }} />
-				<Button variant="secondary" size="sm" disabled={busy} onClick={() => input.current?.click()}>Import</Button>
+				{writable && <Button variant="secondary" size="sm" disabled={busy} onClick={() => input.current?.click()}>Import</Button>}
 				<Button variant="secondary" size="sm" disabled={busy} onClick={() => download("csv")}>Export CSV</Button>
 				<Button variant="secondary" size="sm" disabled={busy} onClick={() => download("vcf")}>Export vCard</Button>
-				{selected.size > 0 && <Button size="sm" variant="ghost" disabled={busy} icon={<TrashIcon size={16} />} onClick={() => remove([...selected])}>Delete selected</Button>}
+				{writable && selected.size > 0 && <Button size="sm" variant="ghost" disabled={busy} icon={<TrashIcon size={16} />} onClick={() => remove([...selected])}>Delete selected</Button>}
 			</div>
-			{isPending ? <Loader /> : isError ? <div className="space-y-2"><Banner variant="error" text="Could not load contacts." /><Button size="sm" variant="secondary" onClick={() => refetch()}>Retry</Button></div> :
+			{isPending ? <Loader /> : error ? <RequestProblem error={error} fallback="Could not load contacts." onRetry={() => void refetch()} /> :
 				rows.length === 0 ? <p className="py-10 text-center text-sm text-kumo-subtle">{query ? "No contacts found" : "No contacts"}</p> :
 				<div className="overflow-hidden rounded-md border border-kumo-line">
 					<div className="border-b border-kumo-line px-3 py-2"><input type="checkbox" aria-label="Select all contacts on this page" checked={allSelected}
@@ -122,7 +126,7 @@ function ContactDirectory({ mailboxId }: { mailboxId: string }) {
 							<div className="break-all text-xs text-kumo-subtle">{contact.emails.join(", ")}</div>
 							{contact.organization && <div className="text-xs text-kumo-subtle">{contact.organization}</div>}
 						</div>
-						<div className="flex flex-wrap gap-1">
+						{writable && <div className="flex flex-wrap gap-1">
 							{contact.emails.length > 1 ? <label className="sr-only" htmlFor={"write-" + contact.id}>Write to {contact.name}</label> : null}
 							{contact.emails.length > 1 ? <select id={"write-" + contact.id} className="max-w-44 rounded-md border border-kumo-line bg-kumo-base p-1 text-sm" value=""
 								onChange={(event) => { if (event.target.value) openCompose({ mode: "new", recipients: formatAddress({ name: contact.name, email: event.target.value }) }); }}>
@@ -130,11 +134,11 @@ function ContactDirectory({ mailboxId }: { mailboxId: string }) {
 							</select> : <Button size="sm" variant="ghost" aria-label={`Write to ${contact.name}`} icon={<EnvelopeSimpleIcon size={16} />}
 								onClick={() => openCompose({ mode: "new", recipients: formatAddress({ name: contact.name, email: contact.emails[0] }) })} />}
 							<Button size="sm" variant="ghost" aria-label={`Delete ${contact.name}`} icon={<TrashIcon size={16} />} onClick={() => remove([contact.id])} />
-						</div>
+						</div>}
 					</div>)}
 				</div>}
 			{(data?.total || 0) > 30 && <div className="mt-4 flex justify-center"><Pagination page={page} setPage={setPage} perPage={30} totalCount={data!.total} /></div>}
-			{editor && <ContactEditor mailboxId={mailboxId} contact={editor} onClose={() => setEditor(null)} />}
+			{editor && <ContactEditor mailboxId={mailboxId} contact={editor} readOnly={!writable} onClose={() => setEditor(null)} />}
 		</div>
 	);
 }

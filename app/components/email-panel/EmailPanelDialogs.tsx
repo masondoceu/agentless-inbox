@@ -1,9 +1,11 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import { Button, Dialog } from "@cloudflare/kumo";
 import { useParams } from "react-router";
+import { useState } from "react";
 import { downloadFile } from "~/lib/utils";
 import type { Email } from "~/types";
 
@@ -67,6 +69,7 @@ export default function EmailPanelDialogs({
 	const { mailboxId: routeMailboxId } = useParams<{ mailboxId: string }>();
 	const mailboxId = sourceMailboxId || routeMailboxId;
 	const sourceHeaders = sourceViewEmail ? getSourceHeaders(sourceViewEmail) : [];
+	const [previewFailed, setPreviewFailed] = useState(false);
 
 	return (
 		<>
@@ -132,18 +135,22 @@ export default function EmailPanelDialogs({
 			<Dialog.Root
 				open={previewImage !== null}
 				onOpenChange={(open) => {
-					if (!open) onClosePreview();
+					if (!open) { setPreviewFailed(false); onClosePreview(); }
 				}}
 			>
 				<Dialog size="lg" className="min-w-0 max-h-[85vh] overflow-y-auto p-4 sm:min-w-[32rem] sm:p-6">
 					<Dialog.Title>{previewImage?.filename}</Dialog.Title>
 					{previewImage && (
 						<div className="mt-4 flex flex-col items-center justify-center bg-kumo-tint/30 rounded-lg p-4 min-h-[200px]">
-							<img
+							{previewFailed ? <div className="text-sm text-center space-y-2" role="alert">
+								<p>Could not load this preview.</p>
+								<Button size="sm" variant="secondary" onClick={() => setPreviewFailed(false)}>Retry</Button>
+							</div> : <img
 								src={previewImage.url}
 								alt={previewImage.filename}
+								onError={() => setPreviewFailed(true)}
 								className="max-w-full max-h-[70vh] object-contain rounded shadow-sm"
-							/>
+							/>}
 						</div>
 					)}
 					<div className="flex justify-between items-center mt-4">

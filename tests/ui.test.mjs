@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
-import { mailboxUrl, mime, startWorker } from "./worker-fixture.mjs";
+import { mailboxUrl, mime, startImageFixture, startWorker } from "./worker-fixture.mjs";
 
 const playwright = process.env.AGENTLESS_PLAYWRIGHT_MODULE;
 const executablePath = process.env.AGENTLESS_BROWSER;
@@ -37,7 +37,9 @@ test("browser composes, autosaves, recovers, imports, manages and safely renders
 	const savingSettings = page.waitForResponse((r) => r.url().endsWith(box) && r.request().method() === "PUT");
 	await click("Save Changes");
 	assert.equal((await savingSettings).status(), 200);
-	await page.getByText(new RegExp((await import("../package.json", { with: { type: "json" } })).default.version.replace(/^0\.0\./, "v").replaceAll(".", "\\."))).waitFor();
+	await page.getByRole("link", { name: "About", exact: true }).click();
+	await page.getByRole("heading", { name: "About", exact: true }).locator("..")
+		.getByText(new RegExp((await import("../package.json", { with: { type: "json" } })).default.version.replace(/^0\.0\./, "v").replaceAll(".", "\\."))).waitFor();
 	await screenshot("settings");
 	await page.getByRole("link", { name: "Inbox", exact: true }).click();
 	await page.waitForURL(home + "/emails/inbox");
@@ -77,29 +79,22 @@ test("browser composes, autosaves, recovers, imports, manages and safely renders
 	const delivery = await (await fixture.request(uri + "/emails/" + sent.id)).json();
 	assert.deepEqual(delivery.attachments.map((file) => file.filename), ["drop.txt"]);
 
-	let imageRequests = 0;
-	await context.route("https://images.example.net/pixel.png", async (route) => {
-		imageRequests++;
-		await route.fulfill({ contentType: "image/png", body: Buffer.from(
-			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRfkAAAAASUVORK5CYII=", "base64",
-		) });
-	});
+	const image = await startImageFixture(t);
 	const raw = mime({
 		subject: "External image fixture", attachment: false,
-		html: '<p>Message fixture</p><img src="https://images.example.net/pixel.png" alt="external"><iframe src="https://images.example.net/pixel.png"></iframe>',
+		html: `<p>Message fixture</p><img src="${image.url}" alt="external"><iframe src="${image.url}"></iframe>`,
 	});
 	await page.locator('input[type="file"][accept]').setInputFiles({ name: "fixture.eml", mimeType: "message/rfc822", buffer: raw });
 	await page.getByText("External image fixture", { exact: true }).first().click();
 	const frame = page.frameLocator('iframe[title="Email content"]');
 	await frame.getByText("Message fixture").waitFor();
-	assert.equal(imageRequests, 0);
+	assert.equal(image.count, 0);
 	assert.equal(await frame.locator("iframe").count(), 0);
 	assert.equal(await frame.locator("img").getAttribute("src"), null);
 	await screenshot("message");
-	const loaded = page.waitForResponse("https://images.example.net/pixel.png");
 	await click("Load external images");
-	await loaded;
-	assert.equal(imageRequests, 1);
+	assert.equal(await frame.locator('img[alt="external"][src]').evaluate(async (img) => { await img.decode(); return img.naturalWidth; }), 1);
+	assert.equal(image.count, 1);
 
 	await click("View source");
 	await page.getByText("Original headers", { exact: false }).waitFor();

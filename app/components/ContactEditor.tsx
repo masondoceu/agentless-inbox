@@ -9,10 +9,11 @@ interface Props {
 	mailboxId: string;
 	contact?: Partial<Contact>;
 	presets?: { name?: string; email: string }[];
+	readOnly?: boolean;
 	onClose: () => void;
 }
 
-export default function ContactEditor({ mailboxId, contact, presets = [], onClose }: Props) {
+export default function ContactEditor({ mailboxId, contact, presets = [], readOnly = false, onClose }: Props) {
 	const first = presets[0];
 	const [name, setName] = useState(contact?.name || first?.name || first?.email || "");
 	const [emails, setEmails] = useState(contact?.emails?.join("\n") || first?.email || "");
@@ -26,9 +27,10 @@ export default function ContactEditor({ mailboxId, contact, presets = [], onClos
 	return (
 		<Dialog.Root open onOpenChange={(open) => !open && !saving && onClose()}>
 			<Dialog size="sm" className="max-h-[85vh] overflow-y-auto p-5">
-				<Dialog.Title className="mb-4 font-semibold">{contact?.id ? "Edit contact" : "New contact"}</Dialog.Title>
+				<Dialog.Title className="mb-4 font-semibold">{readOnly ? "Contact" : contact?.id ? "Edit contact" : "New contact"}</Dialog.Title>
 				<form className="space-y-3" onSubmit={async (event) => {
 					event.preventDefault();
+					if (readOnly) return;
 					const parsed = parseRecipients(emails);
 					const input = contactInput.safeParse({ name, emails: parsed.addresses.map(({ email }) => email), organization, phone, notes });
 					if (!input.success || parsed.invalid.length) {
@@ -56,19 +58,19 @@ export default function ContactEditor({ mailboxId, contact, presets = [], onClos
 							{presets.map((item) => <option key={item.email} value={item.email}>{item.name ? `${item.name} <${item.email}>` : item.email}</option>)}
 						</select>
 					</label>}
-					<Input label="Name" autoComplete="name" required maxLength={200} value={name} onChange={(event) => setName(event.target.value)} />
+					<Input label="Name" autoComplete="name" readOnly={readOnly} required maxLength={200} value={name} onChange={(event) => setName(event.target.value)} />
 					<label className="block text-sm">Email addresses
-						<textarea className="mt-1 block w-full rounded border border-kumo-line bg-kumo-base p-2" value={emails} required rows={3} maxLength={6000}
+						<textarea className="mt-1 block w-full rounded border border-kumo-line bg-kumo-base p-2" value={emails} readOnly={readOnly} required rows={3} maxLength={6000}
 							onChange={(event) => setEmails(event.target.value)} />
 					</label>
-					<Input label="Organization" autoComplete="organization" maxLength={200} value={organization} onChange={(event) => setOrganization(event.target.value)} />
-					<Input label="Phone" type="tel" maxLength={100} value={phone} onChange={(event) => setPhone(event.target.value)} />
+					<Input label="Organization" autoComplete="organization" readOnly={readOnly} maxLength={200} value={organization} onChange={(event) => setOrganization(event.target.value)} />
+					<Input label="Phone" type="tel" readOnly={readOnly} maxLength={100} value={phone} onChange={(event) => setPhone(event.target.value)} />
 					<label className="block text-sm">Notes
-						<textarea className="mt-1 block w-full rounded border border-kumo-line bg-kumo-base p-2" rows={3} maxLength={4000} value={notes} onChange={(event) => setNotes(event.target.value)} />
+						<textarea className="mt-1 block w-full rounded border border-kumo-line bg-kumo-base p-2" rows={3} maxLength={4000} value={notes} readOnly={readOnly} onChange={(event) => setNotes(event.target.value)} />
 					</label>
 					<div className="flex justify-end gap-2">
-						<Button type="button" variant="secondary" disabled={saving} onClick={onClose}>Cancel</Button>
-						<Button type="submit" variant="primary" loading={saving}>Save contact</Button>
+						<Button type="button" variant="secondary" disabled={saving} onClick={onClose}>{readOnly ? "Close" : "Cancel"}</Button>
+						{!readOnly && <Button type="submit" variant="primary" loading={saving}>Save contact</Button>}
 					</div>
 				</form>
 			</Dialog>

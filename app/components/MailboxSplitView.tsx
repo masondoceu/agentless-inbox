@@ -1,12 +1,15 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useParams } from "react-router";
 import ComposePanel from "~/components/ComposePanel";
 import EmailPanel from "~/components/EmailPanel";
 import { defaultListWidth, setPreference, usePreferences } from "~/hooks/usePreferences";
 import { useUIStore } from "~/hooks/useUIStore";
+import { ViewBoundary } from "./Recovery";
 
 interface MailboxSplitViewProps {
 	selectedEmailId: string | null;
@@ -23,6 +26,12 @@ export default function MailboxSplitView({
 }: MailboxSplitViewProps) {
 	const isPanelOpen = selectedEmailId !== null || isComposing;
 	const composeKey = useUIStore((state) => state.composeKey);
+	const { mailboxId } = useParams<{ mailboxId: string }>();
+	const selection = JSON.stringify([mailboxId, selectedEmailId]);
+	const composer = <ViewBoundary resetKey={String(composeKey)} fallback="The composer could not be displayed."><ComposePanel key={composeKey} /></ViewBoundary>;
+	const readingPane = selectedEmailId && <ViewBoundary resetKey={selection} fallback="This message could not be displayed.">
+		{messagePanel || <EmailPanel key={selection} emailId={selectedEmailId} />}
+	</ViewBoundary>;
 	const ratio = usePreferences((prefs) => prefs.listRatio);
 	const container = useRef<HTMLDivElement>(null);
 	const drag = useRef<{ pointer: number; startX: number; startWidth: number } | null>(null);
@@ -88,18 +97,18 @@ export default function MailboxSplitView({
 			{isPanelOpen && (
 				<div className="flex-1 flex flex-col min-w-0 overflow-hidden w-full md:w-auto">
 					{isComposing && !selectedEmailId ? (
-					<ComposePanel key={composeKey} />
+						composer
 					) : isComposing && selectedEmailId ? (
 						<div className="h-full overflow-y-auto">
 							<div className="min-h-[min(35rem,100%)]">
-								<ComposePanel key={composeKey} />
+								{composer}
 							</div>
 							<div className="min-h-72 border-t border-kumo-line">
-								<EmailPanel emailId={selectedEmailId} />
+								{readingPane}
 							</div>
 						</div>
 					) : selectedEmailId ? (
-						(messagePanel || <EmailPanel emailId={selectedEmailId} />)
+						readingPane
 					) : null}
 				</div>
 			)}

@@ -1,11 +1,12 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { availableMailboxes, mailboxStub, type MailboxContext } from "../lib/mailbox";
+import { logFailure } from "../lib/diagnostics";
 
 const activity = new Hono<MailboxContext>();
 
 activity.get("/api/v1/mail-activity", async (c) => {
-	const boxes = await availableMailboxes(c.env);
+	const boxes = await availableMailboxes(c.env, c.var.session.id);
 	const states: { mailboxId: string; revision: number; received: number; unread: number }[] = [];
 	try {
 		for (let i = 0; i < boxes.length; i += 5) {
@@ -14,7 +15,7 @@ activity.get("/api/v1/mail-activity", async (c) => {
 			}))));
 		}
 	} catch (error) {
-		console.error("Mailbox activity unavailable", error);
+		logFailure("mailbox-activity", error, c.var.requestId);
 		return c.json({ error: "Mailbox activity unavailable." }, 503);
 	}
 	c.header("Cache-Control", "private, no-store");

@@ -1,5 +1,6 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import { useKumoToastManager } from "@cloudflare/kumo";
@@ -20,8 +21,9 @@ import { MAX_ATTACHMENTS, MAX_COMPOSE_BYTES, MAX_RECIPIENTS, encodedAttachmentSi
 import { parseRecipients, uniqueRecipients } from "shared/recipients";
 import { draftFiles, emailReferences, encodeFile, forgetDraft, rememberDraft, type ComposeFields, type ComposeFile, type DraftSnapshot } from "~/lib/compose-drafts";
 import api, { ApiError } from "~/services/api";
-import { useMailbox } from "~/queries/mailboxes";
+import { useIdentities, useMailbox } from "~/queries/mailboxes";
 import { useUIStore } from "~/hooks/useUIStore";
+import { canWriteMail } from "shared/identity";
 
 function appendUniqueAddress(
 	addresses: string[],
@@ -73,6 +75,7 @@ function buildReplyAllFields(
 	const toRecipients: string[] = [];
 	const toSeen = new Set<string>();
 	appendUniqueAddress(toRecipients, toSeen, original.sender, selfAddress);
+	if (original.envelope_to) toSeen.add(original.envelope_to.toLowerCase());
 
 	for (const recipient of splitEmailList(original.recipient)) {
 		appendUniqueAddress(toRecipients, toSeen, recipient, selfAddress);
@@ -163,13 +166,17 @@ export function useComposeForm(routeMailboxId?: string) {
 	const mailboxId = useRef(routeMailboxId).current;
 	const toast = useKumoToastManager();
 	const queryClient = useQueryClient();
-	const { composeOptions, closePanel, closeCompose } = useUIStore();
-	const { data: mailbox } = useMailbox(mailboxId);
+	const { composeOptions: selectedOptions, closePanel, closeCompose } = useUIStore();
+	const composeOptions = useRef(selectedOptions).current;
+	const { data: mailbox, error: mailboxError, refetch: retryMailbox } = useMailbox(mailboxId);
+	const identityQuery = useIdentities(mailboxId);
+	const identities = identityQuery.data;
 	const sendMutation = useSendEmail();
 	const draftMutation = useSaveDraft();
 	const replyMutation = useReplyToEmail();
 	const forwardMutation = useForwardEmail();
 	const initialDraft = composeOptions.recovered;
+	const journal = useRef(crypto.randomUUID()).current;
 	const draftId = useRef(initialDraft?.id || composeOptions.draftEmail?.id || crypto.randomUUID()).current;
 	const revision = useRef(initialDraft?.revision ?? composeOptions.draftEmail?.draft_revision ?? 0);
 	const mode = initialDraft?.mode || composeOptions.mode;
@@ -180,12 +187,15 @@ export function useComposeForm(routeMailboxId?: string) {
 	const threadId = initialDraft?.threadId || (mode === "forward" ? undefined : composeOptions.originalEmail?.thread_id || composeOptions.draftEmail?.thread_id || undefined);
 	const [fields, setFields] = useState<ComposeFields>(initialDraft?.fields || EMPTY_FIELDS);
 	const [files, setFiles] = useState<ComposeFile[]>(initialDraft?.files || draftFiles(composeOptions.draftEmail));
-	const [error, setError] = useState<string | null>(null);
+	const [identityId, setIdentityId] = useState("");
+	const signature = useRef("");
+	const activeIdentity = identities?.find(({ id, active }) => id === identityId && active);
+	const [error, setError] = useState<string | null>(initialDraft?.sendUncertain ? "Sending could not be confirmed. Check Sent or the provider before sending again." : null);
 	const [isSavingDraft, setIsSavingDraft] = useState(false);
 	const [isSending, setIsSending] = useState(false);
 	const [isSwitching, setIsSwitching] = useState(false);
 	const [initialized, setInitialized] = useState(false);
-	const [uncertain, setUncertain] = useState(false);
+	const [uncertain, setUncertain] = useState(Boolean(initialDraft?.sendUncertain));
 	const modified = useRef(Boolean(initialDraft));
 	const sending = useRef(false);
 	const disposed = useRef(false);
@@ -195,7 +205,7 @@ export function useComposeForm(routeMailboxId?: string) {
 	const fileCache = useRef(new Map<string, Blob>());
 	const savedFields = useRef<ComposeFields | undefined>(initialDraft?.published ? initialDraft.fields : undefined);
 	const queue = useRef<Promise<unknown>>(Promise.resolve());
-	const lastSnapshot = useRef<DraftSnapshot | null>(initialDraft || null);
+	const lastSnapshot = useRef<DraftSnapshot | null>(initialDraft ? { ...initialDraft, journal } : null);
 	const flush = useRef<() => Promise<void>>(async () => {});
 	const update = <K extends keyof ComposeFields>(key: K, value: ComposeFields[K]) => {
 		if (sending.current || !initialized) return;
@@ -204,10 +214,30 @@ export function useComposeForm(routeMailboxId?: string) {
 	};
 
 	useEffect(() => {
-		if (initialized || !mailbox) return;
-		setFields(initialDraft?.fields || buildInitialComposeFields(composeOptions, mailbox.email, getSignatureBlock(mailbox.settings)));
+		if (initialized || !mailbox || !identities) return;
+		const envelope = (mode === "reply" || mode === "reply-all") ? composeOptions.originalEmail?.envelope_to : null;
+		const preferred = identities.find(({ active, email }) => active && email === envelope)
+			|| identities.find(({ default: preferred, active }) => active && preferred);
+		const savedIdentity = initialDraft?.identityId || (draft ? draft.identity_id || "primary" : undefined);
+		const selected = savedIdentity || preferred?.id || "";
+		const selectedIdentity = identities.find(({ id }) => id === selected);
+		signature.current = initialDraft?.signatureBody ?? draft?.signature_body ?? getSignatureBlock(selectedIdentity);
+		setIdentityId(selected);
+		setFields(initialDraft?.fields || buildInitialComposeFields(composeOptions, mailbox.email, signature.current));
 		setInitialized(true);
-	}, [composeOptions, initialized, initialDraft, mailbox]);
+	}, [composeOptions, initialized, initialDraft, mailbox, identities, mode, draft]);
+
+	function chooseIdentity(id: string) {
+		if (sending.current || !initialized || uncertain) return;
+		const identity = identities?.find((entry) => entry.id === id && entry.active);
+		if (!identity || id === identityId) return;
+		const previous = signature.current;
+		const next = getSignatureBlock(identity);
+		signature.current = next;
+		setIdentityId(id);
+		modified.current = true;
+		setFields((value) => ({ ...value, body: changeSignature(value.body, previous, next) }));
+	}
 
 	function addFiles(upload: FileList) {
 		if (!initialized || sending.current) return;
@@ -248,6 +278,7 @@ export function useComposeForm(routeMailboxId?: string) {
 			const result = await draftMutation.mutateAsync({ mailboxId, draft: {
 				to: fields.to, cc: fields.cc, bcc: fields.bcc, subject: fields.subject, body: fields.body,
 				compose_mode: mode, draft_id: draftId, revision: revision.current, write_id: snapshot.writeId,
+				identity_id: snapshot.identityId || "primary", signature_body: snapshot.signatureBody,
 				in_reply_to: snapshot.externalReply?.id || originalId, references: snapshot.externalReply?.references,
 				thread_id: snapshot.externalReply ? draftId : threadId, attachments,
 			} });
@@ -268,7 +299,8 @@ export function useComposeForm(routeMailboxId?: string) {
 	const saveLatest = async (force = false) => {
 		clearTimeout(timer.current);
 		if (!initialized || (!force && !modified.current)) return;
-		const snapshot = lastSnapshot.current || { id: draftId, revision: revision.current, writeId: crypto.randomUUID(), fields, files, mode, originalId, threadId, externalReply };
+		const snapshot = lastSnapshot.current || { id: draftId, journal, revision: revision.current, writeId: crypto.randomUUID(), fields, files, mode, originalId, threadId, externalReply, identityId, signatureBody: signature.current };
+		lastSnapshot.current = snapshot;
 		await persist(snapshot);
 	};
 	flush.current = () => saveLatest();
@@ -276,23 +308,30 @@ export function useComposeForm(routeMailboxId?: string) {
 	useLayoutEffect(() => {
 		if (!mailboxId || !initialized || !modified.current || finishing.current) return;
 		const current = lastSnapshot.current;
-		const snapshot = current?.fields === fields && current.files === files ? current
-			: { id: draftId, revision: revision.current, writeId: crypto.randomUUID(), fields, files, filesChanged: savedFiles.current !== files, mode, originalId, threadId, externalReply };
+		const snapshot = current?.fields === fields && current.files === files && current.identityId === identityId ? current
+			: { id: draftId, journal, sendUncertain: current?.sendUncertain, revision: revision.current, writeId: crypto.randomUUID(), fields, files, filesChanged: savedFiles.current !== files, mode, originalId, threadId, externalReply, identityId, signatureBody: signature.current };
 		lastSnapshot.current = snapshot;
 		void rememberDraft(mailboxId, snapshot).catch(() => {});
-		if (sending.current) return;
+		if (sending.current || snapshot.sendUncertain) return;
 		timer.current = setTimeout(() => {
 			void flush.current().catch((error) => { if (!disposed.current) setError(error.message); });
 		}, 700);
 		return () => clearTimeout(timer.current);
-	}, [draftId, fields, files, initialized, mailboxId, mode, originalId, threadId, externalReply]);
+	}, [draftId, journal, fields, files, initialized, mailboxId, mode, originalId, threadId, externalReply, identityId]);
 
 	useEffect(() => {
 		disposed.current = false;
+		const reconnect = () => {
+			if (modified.current && !finishing.current && !sending.current && !lastSnapshot.current?.sendUncertain) {
+				void flush.current().catch((error) => { if (!disposed.current) setError(error.message); });
+			}
+		};
+		window.addEventListener("online", reconnect);
 		return () => {
+			window.removeEventListener("online", reconnect);
 			disposed.current = true;
 			clearTimeout(timer.current);
-			if (modified.current && !finishing.current && !sending.current) void flush.current().catch(() => {});
+			if (modified.current && !finishing.current && !sending.current && !lastSnapshot.current?.sendUncertain) void flush.current().catch(() => {});
 		};
 	}, []);
 
@@ -317,13 +356,13 @@ export function useComposeForm(routeMailboxId?: string) {
 		try {
 			if (discard) {
 				await queue.current.catch(() => {});
-				if (revision.current) await api.deleteEmail(mailboxId, draftId);
+				if (revision.current || draft) await api.deleteEmail(mailboxId, draftId, revision.current);
 				await queryClient.invalidateQueries({ queryKey: ["emails", mailboxId] });
 				await queryClient.invalidateQueries({ queryKey: ["folders", mailboxId] });
 			} else {
 				await saveLatest();
 			}
-			await forgetDraft(mailboxId, draftId).catch(() => {});
+			await forgetDraft(mailboxId, draftId, journal).catch(() => {});
 			if (!disposed.current) onClose();
 		} catch (error) {
 			finishing.current = false;
@@ -340,6 +379,9 @@ export function useComposeForm(routeMailboxId?: string) {
 			await saveLatest();
 			await queue.current;
 			const destination = await api.getMailbox(target);
+			if (!canWriteMail(destination.role)) throw new Error("The destination mailbox is read-only.");
+			const identity = (await api.identities(target)).find(({ active, default: preferred }) => active && preferred);
+			if (!identity) throw new Error("No sending identity is available in that mailbox.");
 			let threading = externalReply;
 			if (!threading && originalId && (mode === "reply" || mode === "reply-all")) {
 				const original = composeOptions.originalEmail || await api.getEmail(mailboxId, originalId);
@@ -349,15 +391,18 @@ export function useComposeForm(routeMailboxId?: string) {
 			const transferredFiles = await Promise.all(files.map(async (file) => ({
 				...file, file: file.file || fileCache.current.get(file.id) || await api.getAttachment(mailboxId, draftId, file.id),
 			})));
+			const nextSignature = getSignatureBlock(identity);
 			const snapshot: DraftSnapshot = {
-				id: crypto.randomUUID(), revision: 0, writeId: crypto.randomUUID(), mode: "new",
-				fields: { ...fields, body: changeSignature(fields.body, getSignatureBlock(mailbox.settings), getSignatureBlock(destination.settings)) },
+				id: crypto.randomUUID(), journal: crypto.randomUUID(), revision: 0, writeId: crypto.randomUUID(), mode: "new",
+				identityId: identity.id, signatureBody: nextSignature,
+				fields: { ...fields, body: changeSignature(fields.body, signature.current, nextSignature) },
 				files: transferredFiles, filesChanged: transferredFiles.length > 0, externalReply: threading,
 			};
 			if (disposed.current) return;
 			await rememberDraft(target, snapshot);
+			if (disposed.current) return;
 			finishing.current = true;
-			await forgetDraft(mailboxId, draftId).catch(() => {});
+			await forgetDraft(mailboxId, draftId, journal).catch(() => {});
 			if (!disposed.current) onTransfer(target, snapshot);
 		} catch (error) {
 			setError(error instanceof Error ? error.message : "Could not change the sender.");
@@ -370,6 +415,8 @@ export function useComposeForm(routeMailboxId?: string) {
 	const handleSend = async (event: FormEvent, onClose: () => void) => {
 		event.preventDefault();
 		if (sending.current || finishing.current || uncertain || !mailboxId || !mailbox || !initialized) return;
+		if (!canWriteMail(mailbox.role) || !activeIdentity) { setError("Choose an active sending identity."); return; }
+		if (!navigator.onLine) { setError("You’re offline. The message was not sent."); return; }
 		const input = [fields.to, fields.cc, fields.bcc].map(parseRecipients);
 		if (input.some(({ invalid }) => invalid.length)) {
 			setError("Check the recipient addresses.");
@@ -386,26 +433,33 @@ export function useComposeForm(routeMailboxId?: string) {
 		let submitted = false;
 		try {
 			await saveLatest(true);
-			const fromName = mailbox.settings?.fromName || mailbox.name;
 			const email = {
 				to, cc: cc.length ? cc : undefined, bcc: bcc.length ? bcc : undefined,
-				from: fromName && fromName !== mailbox.email ? { email: mailbox.email, name: fromName } : mailbox.email,
+				from: activeIdentity.email, identity_id: activeIdentity.id,
 				subject: fields.subject, html: fields.body, text: htmlToPlainText(fields.body),
 				draft_id: draftId, draft_revision: revision.current, request_id: draftId,
 				...(externalReply ? { in_reply_to: externalReply.id, references: externalReply.references, thread_id: draftId } : {}),
 			};
+			if (lastSnapshot.current) {
+				lastSnapshot.current.sendUncertain = true;
+				await rememberDraft(mailboxId, lastSnapshot.current).catch(() => {});
+			}
 			submitted = true;
 			if (originalId && (mode === "reply" || mode === "reply-all")) await replyMutation.mutateAsync({ mailboxId, emailId: originalId, email });
 			else if (originalId && mode === "forward") await forwardMutation.mutateAsync({ mailboxId, emailId: originalId, email });
 			else await sendMutation.mutateAsync({ mailboxId, email });
 			finishing.current = true;
-			await forgetDraft(mailboxId, draftId).catch(() => {});
+			await forgetDraft(mailboxId, draftId, journal).catch(() => {});
 			toast.add({ title: "Email accepted for sending" });
 			if (!disposed.current) onClose();
 		} catch (error) {
-			const unknown = submitted && (!(error instanceof ApiError) || error.status === 502 || error.status === 504);
+			const unknown = submitted && (!(error instanceof ApiError) || error.status >= 500 && error.body.status !== "not_sent");
 			if (unknown) setUncertain(true);
-			const message = unknown && !(error instanceof ApiError)
+			if (submitted && lastSnapshot.current && !unknown) {
+				lastSnapshot.current.sendUncertain = false;
+				void rememberDraft(mailboxId, lastSnapshot.current).catch(() => {});
+			}
+			const message = unknown && (!(error instanceof ApiError) || !["uncertain", "accepted"].includes(String(error.body.status)))
 				? "Sending could not be confirmed. Check Sent or the provider before sending again."
 				: error instanceof Error ? error.message : "Could not send email.";
 			setError(message);
@@ -417,7 +471,10 @@ export function useComposeForm(routeMailboxId?: string) {
 	};
 
 	return {
-		...fields, files, addFiles, removeFile, error, isSavingDraft, isSending, isSwitching, transferTo, uncertain, initialized,
+		...fields, files, addFiles, removeFile, error,
+		mailboxError: mailboxError || identityQuery.error, retryMailbox: () => { void retryMailbox(); void identityQuery.refetch(); },
+		identities: identities || [], identityId, chooseIdentity, canSend: !!activeIdentity && canWriteMail(mailbox?.role),
+		isSavingDraft, isSending, isSwitching, transferTo, uncertain, initialized,
 		formTitle: composeOptions.draftEmail || initialDraft ? "Edit Draft" : { new: "New Message", reply: "Reply", "reply-all": "Reply All", forward: "Forward" }[mode],
 		setTo: (value: string) => update("to", value), setCc: (value: string) => update("cc", value),
 		setBcc: (value: string) => update("bcc", value), setSubject: (value: string) => update("subject", value),

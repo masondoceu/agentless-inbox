@@ -1,5 +1,6 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import { Banner, Button, Input, Loader } from "@cloudflare/kumo";
@@ -7,7 +8,9 @@ import { FloppyDiskIcon, PaperPlaneTiltIcon, XIcon } from "@phosphor-icons/react
 import { useParams } from "react-router";
 import { useComposeForm } from "~/hooks/useComposeForm";
 import { sendWithKeyboard, useMailShortcuts } from "~/hooks/useMailShortcuts";
+import { RequestProblem } from "./Recovery";
 import RecipientFields from "./RecipientFields";
+import SendingIdentitySelect from "./SendingIdentitySelect";
 import ComposeAttachments from "./ComposeAttachments";
 import RichTextEditor from "./RichTextEditor";
 
@@ -31,7 +34,8 @@ export default function ComposePanel() {
 		setBody,
 		error,
 		isSavingDraft,
-		files, addFiles, removeFile, initialized, uncertain,
+		files, addFiles, removeFile, initialized, uncertain, mailboxError, retryMailbox,
+		identities, identityId, chooseIdentity, canSend,
 		isSending,
 		formTitle,
 		handleSaveDraft,
@@ -41,7 +45,9 @@ export default function ComposePanel() {
 		closePanel,
 	} = useComposeForm(mailboxId);
 	useMailShortcuts({ escape: initialized && !isSending ? closeCompose : undefined }, true);
-	if (!initialized) return <div className="flex justify-center py-12"><Loader /></div>;
+	if (!initialized) return mailboxError
+		? <RequestProblem error={mailboxError} fallback="Could not load the sending mailbox." onRetry={() => void retryMailbox()} onClose={closeCompose} />
+		: <div className="flex justify-center py-12"><Loader /></div>;
 
 	return (
 		<div className="flex flex-col h-full bg-kumo-base">
@@ -80,6 +86,7 @@ export default function ComposePanel() {
 					{error && <Banner variant="error" text={error} />}
 
 					<div className="space-y-3">
+						<SendingIdentitySelect identities={identities} value={identityId} onChange={chooseIdentity} disabled={isSending || uncertain} />
 						<RecipientFields mailboxId={mailboxId} to={to} cc={cc} bcc={bcc} setTo={setTo} setCc={setCc} setBcc={setBcc}
 							showCcBcc={showCcBcc} setShowCcBcc={setShowCcBcc} disabled={isSending} />
 						<div className="flex items-center gap-2">
@@ -131,7 +138,7 @@ export default function ComposePanel() {
 								variant="primary"
 								size="sm"
 								loading={isSending}
-								disabled={!initialized || uncertain || isSavingDraft || isSending}
+							disabled={!initialized || uncertain || isSavingDraft || isSending || !canSend}
 								icon={<PaperPlaneTiltIcon size={14} />}
 							>
 								{isSending ? "Sending..." : "Send"}

@@ -1,5 +1,6 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -30,8 +31,8 @@ export function useEmails(
 		queryKey: mailboxId
 			? queryKeys.emails.list(mailboxId, queryParams)
 			: ["emails", "_disabled"],
-		queryFn: async () => {
-			const data = await api.listEmails(mailboxId!, queryParams) as
+		queryFn: async ({ signal }) => {
+			const data = await api.listEmails(mailboxId!, queryParams, { signal }) as
 				| EmailListResponse
 				| Email[];
 			if (data && typeof data === "object" && "emails" in data) {
@@ -55,7 +56,7 @@ export function useEmail(
 		queryKey: mailboxId && emailId
 			? queryKeys.emails.detail(mailboxId, emailId)
 			: ["emails", "_disabled_detail"],
-		queryFn: () => api.getEmail(mailboxId!, emailId!) as Promise<Email>,
+		queryFn: ({ signal }) => api.getEmail(mailboxId!, emailId!, { signal }),
 		enabled: !!mailboxId && !!emailId,
 	});
 }
@@ -110,6 +111,7 @@ function useInvalidateEmailData() {
 export function useSendEmail() {
 	const invalidate = useInvalidateEmailData();
 	return useMutation({
+		networkMode: "always",
 		mutationFn: ({
 			mailboxId,
 			email,
@@ -217,8 +219,9 @@ export function useDeleteEmail() {
 		mutationFn: ({
 			mailboxId,
 			id,
-		}: { mailboxId: string; id: string }) =>
-			api.deleteEmail(mailboxId, id),
+			revision,
+		}: { mailboxId: string; id: string; revision?: number }) =>
+			api.deleteEmail(mailboxId, id, revision),
 		onSuccess: (_data, { mailboxId }) => invalidate(mailboxId),
 	});
 }
@@ -239,6 +242,7 @@ export function useMoveEmail() {
 export function useSaveDraft() {
 	const invalidate = useInvalidateEmailData();
 	return useMutation({
+		networkMode: "always",
 		mutationFn: ({
 			mailboxId,
 			draft,
@@ -253,6 +257,7 @@ export function useSaveDraft() {
 export function useReplyToEmail() {
 	const invalidate = useInvalidateEmailData();
 	return useMutation({
+		networkMode: "always",
 		mutationFn: ({
 			mailboxId,
 			emailId,
@@ -266,6 +271,7 @@ export function useReplyToEmail() {
 export function useForwardEmail() {
 	const invalidate = useInvalidateEmailData();
 	return useMutation({
+		networkMode: "always",
 		mutationFn: ({
 			mailboxId,
 			emailId,

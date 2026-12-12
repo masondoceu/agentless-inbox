@@ -1,5 +1,6 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import { Banner, Button, Dialog, Input, Loader, Text } from "@cloudflare/kumo";
@@ -8,6 +9,8 @@ import { useParams } from "react-router";
 import { useComposeForm } from "~/hooks/useComposeForm";
 import { sendWithKeyboard } from "~/hooks/useMailShortcuts";
 import RecipientFields from "./RecipientFields";
+import SendingIdentitySelect from "./SendingIdentitySelect";
+import { RequestProblem } from "./Recovery";
 import ComposeAttachments from "./ComposeAttachments";
 import RichTextEditor from "./RichTextEditor";
 import { useUIStore } from "~/hooks/useUIStore";
@@ -42,7 +45,8 @@ export default function ComposeEmail({ sender, choices, onTransfer, onClosed }: 
 		setBody,
 		error,
 		isSavingDraft,
-		files, addFiles, removeFile, initialized, uncertain,
+		files, addFiles, removeFile, initialized, uncertain, mailboxError, retryMailbox,
+		identities, identityId, chooseIdentity, canSend,
 		isSending,
 		isSwitching,
 		transferTo,
@@ -56,7 +60,8 @@ export default function ComposeEmail({ sender, choices, onTransfer, onClosed }: 
 		<Dialog.Root open={isComposeModalOpen} onOpenChange={(open) => !open && close()}>
 			<Dialog size="lg" className="min-w-0 p-4 sm:min-w-[32rem] sm:p-6">
 				<Dialog.Title>{formTitle}</Dialog.Title>
-				<div className="flex justify-center py-10"><Loader /></div>
+				{mailboxError ? <RequestProblem error={mailboxError} fallback="Could not load the sending mailbox." onRetry={() => void retryMailbox()} onClose={close} />
+					: <div className="flex justify-center py-10"><Loader /></div>}
 			</Dialog>
 		</Dialog.Root>
 	);
@@ -86,6 +91,7 @@ export default function ComposeEmail({ sender, choices, onTransfer, onClosed }: 
 							{choices.map((item) => <option key={item.id} value={item.id}>{item.email}</option>)}
 						</select>
 					</label>}
+					<SendingIdentitySelect identities={identities} value={identityId} onChange={chooseIdentity} disabled={isSending || isSwitching || uncertain} />
 					<RecipientFields mailboxId={mailboxId} to={to} cc={cc} bcc={bcc} setTo={setTo} setCc={setCc} setBcc={setBcc}
 						showCcBcc={showCcBcc} setShowCcBcc={setShowCcBcc} disabled={isSending} />
 					<Input
@@ -131,7 +137,7 @@ export default function ComposeEmail({ sender, choices, onTransfer, onClosed }: 
 								variant="primary"
 								size="sm"
 								loading={isSending}
-								disabled={!initialized || uncertain || isSavingDraft || isSending}
+							disabled={!initialized || uncertain || isSavingDraft || isSending || !canSend}
 								icon={<PaperPlaneTiltIcon size={14} />}
 							>
 								{isSending ? "Sending..." : "Send"}

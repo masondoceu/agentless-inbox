@@ -1,11 +1,11 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import type { MailboxDO } from "../durableObject";
 import type { EmailFull } from "./schemas";
 import { Folders } from "../../shared/folders";
-import { recipientArray, recipientEmail, type Recipient } from "../../shared/recipients";
 
 // ── Mailbox Listing ────────────────────────────────────────────────
 
@@ -26,39 +26,6 @@ export async function listMailboxes(
 		cursor = page.truncated ? page.cursor : undefined;
 	} while (cursor);
 	return mailboxes;
-}
-
-// ── Sender Validation ──────────────────────────────────────────────
-
-/**
- * Normalise to/from addresses and validate the sender matches the mailbox.
- * Returns the normalised values or throws with a user-facing message.
- */
-export function validateSender(
-	to: Recipient | Recipient[],
-	from: string | { email: string; name: string },
-	mailboxId: string,
-): { toStr: string; fromEmail: string; fromDomain: string } {
-	const toStr = recipientArray(to).map(recipientEmail).join(", ").toLowerCase();
-	const fromEmail = (typeof from === "string" ? from : from.email).toLowerCase();
-
-	if (fromEmail !== mailboxId.toLowerCase()) {
-		throw new SenderValidationError("From address must match the mailbox email address");
-	}
-
-	const fromDomain = fromEmail.split("@")[1];
-	if (!fromDomain) {
-		throw new SenderValidationError("Invalid sender email address");
-	}
-
-	return { toStr, fromEmail, fromDomain };
-}
-
-export class SenderValidationError extends Error {
-	constructor(message: string) {
-		super(message);
-		this.name = "SenderValidationError";
-	}
 }
 
 // ── Message ID ─────────────────────────────────────────────────────

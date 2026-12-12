@@ -1,5 +1,6 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 export interface Migration {
@@ -241,5 +242,20 @@ export const mailboxMigrations: Migration[] = [
                 UPDATE mailbox_activity SET revision = revision + 1 WHERE id = 1;
             END;`).join("\n")}
         `),
+	},
+	{
+		name: "12_mailbox_removal",
+		sql: txn(`ALTER TABLE mailbox_lifecycle ADD COLUMN removing TEXT;`),
+	},
+	{
+		name: "13_mail_identity",
+		sql: txn(`
+			ALTER TABLE emails ADD COLUMN envelope_to TEXT;
+			ALTER TABLE emails ADD COLUMN identity_id TEXT;
+			ALTER TABLE emails ADD COLUMN signature_body TEXT;
+			ALTER TABLE send_attempts ADD COLUMN identity_id TEXT;
+			ALTER TABLE send_attempts ADD COLUMN actor_id TEXT;
+			ALTER TABLE send_attempts ADD COLUMN reservation TEXT;
+		`),
 	},
 ];

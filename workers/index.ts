@@ -1,5 +1,6 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import { type Context, Hono } from "hono";
@@ -8,25 +9,36 @@ import { z, ZodError } from "zod";
 import { bodyLimit } from "hono/body-limit";
 import { attachmentKey, cleanStagedObjects, mimeKey, safeFilename, safeImageType, storeAttachments } from "./lib/attachments";
 import { searchFilters } from "./lib/search-options";
-import { AttachmentSchema, boundedText, DraftIdSchema } from "./lib/schemas";
+import { AttachmentSchema, boundedText, DraftIdSchema, SendingIdentityId } from "./lib/schemas";
 import { handleSendEmail, handleReplyEmail, handleForwardEmail } from "./routes/reply-forward";
 import contactRoutes from "./routes/contacts";
 import inboxRoutes from "./routes/inboxes";
 import activityRoutes from "./routes/activity";
-import { hasMimeHeaders, ingestMime, readMime, receiveEmail } from "./lib/mime";
+import identityRoutes from "./routes/identity";
+import { identityRegistry } from "./identity";
+import { InvalidMime, ingestMime, readMime, receiveEmail } from "./lib/mime";
 import { MAX_ATTACHMENTS, MAX_COMPOSE_BYTES, MAX_MIME_BYTES } from "../shared/mail-limits";
 import { Folders } from "../shared/folders";
 import type { Env } from "./types";
 import { availableMailboxes, requireMailbox, type MailboxContext } from "./lib/mailbox";
+import { logFailure } from "./lib/diagnostics";
 
 type AppContext = Context<MailboxContext>;
 
 // -- Request body schemas (kept for validation) ---------------------
 
+const mailboxSettings = z.looseObject({
+	fromName: z.string().max(200).regex(/^[^\r\n]*$/).optional(),
+	signature: z.looseObject({
+		enabled: z.boolean(), text: z.string().max(64000).optional(), html: z.string().max(64000).optional(),
+	}).optional(),
+});
+
 const CreateMailboxBody = z.object({
-	email: z.string().email(),
-	name: z.string().min(1),
-	settings: z.record(z.any()).optional(),
+	email: z.string().email().max(254),
+	name: z.string().min(1).max(200),
+	settings: mailboxSettings.optional(),
+	ownerId: z.string().uuid().optional(),
 });
 
 const DraftBody = z.object({
@@ -42,6 +54,8 @@ const DraftBody = z.object({
 	revision: z.number().int().nonnegative().optional(),
 	write_id: z.string().uuid().optional(),
 	compose_mode: z.enum(["new", "reply", "reply-all", "forward"]).optional(),
+	identity_id: SendingIdentityId.optional(),
+	signature_body: z.string().max(256000).optional(),
 	attachments: z.array(AttachmentSchema).max(MAX_ATTACHMENTS).optional(),
 });
 
@@ -54,10 +68,8 @@ function slugify(text: string) { // can return "" for non-alphanumeric input
 }
 
 function intQuery(c: AppContext, key: string): number | undefined {
-	const v = c.req.query(key);
-	if (!v) return undefined;
-	const n = Number(v);
-	return Number.isNaN(n) ? undefined : n;
+	const value = c.req.query(key);
+	return value === undefined ? undefined : z.coerce.number().int().min(1).max(key === "limit" ? 100 : 10000).parse(value);
 }
 
 function boolQuery(c: AppContext, key: string): boolean | undefined {
@@ -76,7 +88,7 @@ app.use("/api/*", cors({
 		// In development, allow localhost for Vite dev server.
 		try {
 			const url = new URL(origin);
-			if (url.hostname === "localhost" || url.hostname === "127.0.0.1") return origin;
+			if (import.meta.env.DEV && (url.hostname === "localhost" || url.hostname === "127.0.0.1")) return origin;
 		} catch { /* invalid origin */ }
 		// Block all other cross-origin requests. The app is served from the
 		// same origin as the API, so legitimate browser requests never send
@@ -84,46 +96,52 @@ app.use("/api/*", cors({
 		return undefined;
 	},
 }));
-app.use("/api/v1/mailboxes/:mailboxId/*", requireMailbox);
 app.use("/api/*", async (c, next) => {
 	const origin = c.req.header("Origin");
-	if (origin && !["GET", "HEAD", "OPTIONS"].includes(c.req.method) && origin !== new URL(c.req.url).origin) {
+	const source = c.req.header("Sec-Fetch-Site");
+	if (!["GET", "HEAD", "OPTIONS"].includes(c.req.method)
+		&& (origin ? origin !== new URL(c.req.url).origin : source === "cross-site" || source === "same-site")) {
 		return c.json({ error: "Cross-origin request refused." }, 403);
 	}
 	await next();
 });
+app.use("/api/v1/mailboxes/:mailboxId/*", requireMailbox);
 
 app.onError((error, c) => {
 	if (error instanceof ZodError || error instanceof SyntaxError) return c.json({ error: "Invalid request." }, 400);
-	console.error("Mailbox request failed", error);
+	logFailure("mailbox-request", error, c.var.requestId);
 	return c.json({ error: "Mailbox request failed." }, 500);
 });
 app.use("/api/v1/mailboxes/:mailboxId/drafts", bodyLimit({ maxSize: MAX_COMPOSE_BYTES }));
 app.use("/api/v1/mailboxes/:mailboxId/emails", bodyLimit({ maxSize: MAX_COMPOSE_BYTES }));
 app.use("/api/v1/mailboxes/:mailboxId/emails/:id/reply", bodyLimit({ maxSize: MAX_COMPOSE_BYTES }));
 app.use("/api/v1/mailboxes/:mailboxId/emails/:id/forward", bodyLimit({ maxSize: MAX_COMPOSE_BYTES }));
+app.use("/api/v1/mailboxes", bodyLimit({ maxSize: 2 * 1024 * 1024 }));
+app.use("/api/v1/mailboxes/:mailboxId", bodyLimit({ maxSize: 2 * 1024 * 1024 }));
 app.route("/", contactRoutes);
 app.route("/", inboxRoutes);
 app.route("/", activityRoutes);
+app.route("/", identityRoutes);
 
 // -- Config ---------------------------------------------------------
 
 app.get("/api/v1/config", (c) => {
 	const domainsRaw = c.env.DOMAINS || "";
 	const domains = domainsRaw.split(",").map((d) => d.trim()).filter(Boolean);
-	const emailAddresses = c.env.EMAIL_ADDRESSES ?? [];
-	return c.json({ domains, emailAddresses });
+	const emailAddresses = c.var.session.admin ? c.env.EMAIL_ADDRESSES ?? [] : [];
+	return c.json({ domains: c.var.session.admin ? domains : [], emailAddresses });
 });
 
 // -- Mailboxes ------------------------------------------------------
 
 app.get("/api/v1/mailboxes", async (c) => {
-	const allMailboxes = await availableMailboxes(c.env);
+	const allMailboxes = await availableMailboxes(c.env, c.var.session.id);
 	return c.json(allMailboxes.map((m) => ({ ...m, name: m.id })));
 });
 
 app.post("/api/v1/mailboxes", async (c) => {
-	const { name, settings, email: rawEmail } = CreateMailboxBody.parse(await c.req.json());
+	if (!c.var.session.admin) return c.json({ error: "Access denied." }, 403);
+	const { name, settings, ownerId, email: rawEmail } = CreateMailboxBody.parse(await c.req.json());
 	const email = rawEmail.toLowerCase();
 	const domains = c.env.DOMAINS.split(",").map((domain) => domain.trim().toLowerCase()).filter(Boolean);
 	if (!domains.includes(email.split("@").at(-1)!)) return c.json({ error: "Mailbox domain is not configured." }, 403);
@@ -133,35 +151,36 @@ app.post("/api/v1/mailboxes", async (c) => {
 	}
 	const defaultSettings = { fromName: name, forwarding: { enabled: false, email: "" }, signature: { enabled: false, text: "" }, autoReply: { enabled: false, subject: "", message: "" } };
 	const finalSettings = { ...defaultSettings, ...settings };
-	const stub = c.env.MAILBOX.get(c.env.MAILBOX.idFromName(email));
-	if (!(await stub.registerMailbox(email, JSON.stringify(finalSettings)))) return c.json({ error: "Mailbox already exists" }, 409);
+	const result = await identityRegistry(c.env).createMailbox({ id: c.var.session.id, requestId: c.var.requestId }, email, JSON.stringify(finalSettings), ownerId);
+	if ("error" in result && result.error) return c.json({ error: result.error }, result.status as 400 | 403 | 404 | 409);
 	return c.json({ id: email, email, name, settings: finalSettings }, 201);
 });
 
 app.get("/api/v1/mailboxes/:mailboxId", async (c) => {
-	const mailboxId = c.req.param("mailboxId")!;
+	const mailboxId = c.var.mailboxId;
 	const obj = await c.env.BUCKET.get(`mailboxes/${mailboxId}.json`);
 	if (!obj) return c.json({ error: "Not found" }, 404);
-	return c.json({ id: mailboxId, name: mailboxId, email: mailboxId, settings: await obj.json() });
+	return c.json({ id: mailboxId, name: mailboxId, email: mailboxId, role: c.var.mailboxRole, settings: await obj.json(), settings_revision: obj.etag });
 });
 
 app.put("/api/v1/mailboxes/:mailboxId", async (c) => {
-	const mailboxId = c.req.param("mailboxId")!;
-	const { settings } = (await c.req.json()) as { settings: Record<string, unknown> };
-	const key = `mailboxes/${mailboxId}.json`;
-	const current = await c.env.BUCKET.head(key);
-	if (!current) return c.json({ error: "Not found" }, 404);
-	if (!(await c.env.BUCKET.put(key, JSON.stringify(settings), { onlyIf: { etagMatches: current.etag } }))) {
-		return c.json({ error: "Mailbox settings changed. Reload and try again." }, 409);
-	}
-	return c.json({ id: mailboxId, name: mailboxId, email: mailboxId, settings });
+	if (c.var.mailboxRole !== "owner") return c.json({ error: "Access denied." }, 403);
+	const mailboxId = c.var.mailboxId;
+	const { settings, revision } = z.object({
+		settings: mailboxSettings, revision: z.string().regex(/^[a-f0-9]{32}(?:-\d+)?$/i),
+	}).parse(await c.req.json());
+	const saved = await identityRegistry(c.env).saveSettings(
+		{ id: c.var.session.id, requestId: c.var.requestId }, mailboxId, JSON.stringify(settings), revision,
+	);
+	if ("error" in saved) return c.json({ error: saved.error }, saved.status);
+	return c.json({ id: mailboxId, name: mailboxId, email: mailboxId, role: c.var.mailboxRole, settings, settings_revision: saved.etag });
 });
 
 app.delete("/api/v1/mailboxes/:mailboxId", async (c) => {
-	const mailboxId = c.req.param("mailboxId")!;
-	const key = `mailboxes/${mailboxId}.json`;
-	if (!(await c.env.BUCKET.head(key))) return c.json({ error: "Not found" }, 404);
-	if (!(await c.var.mailboxStub.removeMailbox(mailboxId))) return c.json({ error: "A message is being sent from this mailbox." }, 409);
+	const mailboxId = c.var.mailboxId;
+	if (c.var.mailboxRole !== "owner") return c.json({ error: "Access denied." }, 403);
+	const result = await identityRegistry(c.env).removeMailbox({ id: c.var.session.id, requestId: c.var.requestId }, mailboxId, false);
+	if ("error" in result && result.error) return c.json({ error: result.error }, result.status as 400 | 403 | 404 | 409);
 	return c.body(null, 204);
 });
 
@@ -207,16 +226,20 @@ app.post("/api/v1/mailboxes/:mailboxId/bulk", async (c: AppContext) => {
 });
 
 app.post("/api/v1/mailboxes/:mailboxId/drafts", async (c: AppContext) => {
-	const mailboxId = c.req.param("mailboxId")!;
-	const { to, cc, bcc, subject, body, in_reply_to, references, thread_id, draft_id, revision, write_id, compose_mode, attachments } = DraftBody.parse(await c.req.json());
+	const mailboxId = c.var.mailboxId;
+	const { to, cc, bcc, subject, body, in_reply_to, references, thread_id, draft_id, revision, write_id, compose_mode, attachments, identity_id, signature_body } = DraftBody.parse(await c.req.json());
 	const stub = c.var.mailboxStub;
+	const identity = (await identityRegistry(c.env).identities(c.var.session.id, mailboxId))
+		?.find((entry) => entry.id === (identity_id || "primary"));
+	if (!identity) return c.json({ error: "Sending identity unavailable." }, 409);
 	const id = draft_id || crypto.randomUUID();
 	const date = new Date().toISOString();
 	const keys: string[] = [];
 	try {
 		const files = attachments ? await storeAttachments(c.env.BUCKET, stub, keys, id, attachments) : undefined;
 		const saved = await stub.saveDraft({
-			id, subject: subject || "", sender: mailboxId, recipient: to || "",
+			id, subject: subject || "", sender: identity.email, recipient: to || "",
+			identity_id: identity.id, signature_body,
 			cc, bcc, date, body, in_reply_to, thread_id: thread_id || in_reply_to || id, compose_mode,
 			email_references: references?.length ? JSON.stringify(references) : null,
 		}, files, revision, write_id);
@@ -234,9 +257,14 @@ app.post("/api/v1/mailboxes/:mailboxId/drafts", async (c: AppContext) => {
 
 app.post("/api/v1/mailboxes/:mailboxId/import", bodyLimit({ maxSize: MAX_MIME_BYTES }), async (c: AppContext) => {
 	const bytes = await readMime(c.req.raw.body);
-	if (!bytes || !hasMimeHeaders(bytes)) return c.json({ error: "Invalid or oversized .eml file." }, 400);
-	const id = await ingestMime(bytes, c.req.param("mailboxId")!.toLowerCase(), c.env, null);
-	return c.json({ id }, 201);
+	if (!bytes) return c.json({ error: "Invalid or oversized .eml file." }, 400);
+	try {
+		const id = await ingestMime(bytes, c.var.mailboxId, c.env, null);
+		return c.json({ id }, 201);
+	} catch (error) {
+		if (error instanceof InvalidMime) return c.json({ error: "Invalid or oversized .eml file." }, 400);
+		throw error;
+	}
 });
 
 app.get("/api/v1/mailboxes/:mailboxId/emails/:id/original.eml", async (c: AppContext) => {
@@ -260,19 +288,24 @@ app.get("/api/v1/mailboxes/:mailboxId/emails/:id", async (c: AppContext) => {
 });
 
 app.put("/api/v1/mailboxes/:mailboxId/emails/:id", async (c: AppContext) => {
-	const { read, starred } = (await c.req.json()) as { read?: boolean; starred?: boolean };
+	const { read, starred } = z.object({ read: z.boolean().optional(), starred: z.boolean().optional() }).parse(await c.req.json());
 	const email = await c.var.mailboxStub.updateEmail(c.req.param("id")!, { read, starred });
 	return email ? c.json(email) : c.json({ error: "Email not found" }, 404);
 });
 
 app.delete("/api/v1/mailboxes/:mailboxId/emails/:id", async (c: AppContext) => {
 	const id = c.req.param("id")!;
-	if (!(await c.var.mailboxStub.deleteEmail(id))) return c.json({ error: "Not found" }, 404);
+	const raw = c.req.query("revision");
+	const revision = raw === undefined ? undefined : z.coerce.number().int().nonnegative().parse(raw);
+	const result = await c.var.mailboxStub.deleteEmail(id, revision);
+	if (result === "busy") return c.json({ error: "This draft is being sent." }, 409);
+	if (result === "conflict") return c.json({ error: "This draft changed. Reopen it before discarding." }, 409);
+	if (!result) return c.json({ error: "Not found" }, 404);
 	return c.body(null, 204);
 });
 
 app.post("/api/v1/mailboxes/:mailboxId/emails/:id/move", async (c: AppContext) => {
-	const { folderId } = (await c.req.json()) as { folderId: string };
+	const { folderId } = z.object({ folderId: z.string().min(1).max(128) }).parse(await c.req.json());
 	const success = await c.var.mailboxStub.moveEmail(c.req.param("id")!, folderId);
 	return success ? c.json({ status: "moved" }) : c.json({ error: "Folder not found" }, 400);
 });
@@ -280,7 +313,10 @@ app.post("/api/v1/mailboxes/:mailboxId/emails/:id/move", async (c: AppContext) =
 // -- Threads --------------------------------------------------------
 
 app.get("/api/v1/mailboxes/:mailboxId/threads/:threadId", async (c: AppContext) => {
-	return c.json(await (c.var.mailboxStub as any).getThreadEmails(c.req.param("threadId")!));
+	const stub = c.var.mailboxStub as unknown as { getThreadEmails(id: string): Promise<unknown> };
+	const messages = await stub.getThreadEmails(c.req.param("threadId")!);
+	if (messages === null) return c.json({ error: "This conversation is too large to load together." }, 413);
+	return new Response(JSON.stringify(messages), { headers: { "Content-Type": "application/json" } });
 });
 
 app.post("/api/v1/mailboxes/:mailboxId/threads/:threadId/read", async (c: AppContext) => {

@@ -1,16 +1,18 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import { Button } from "@cloudflare/kumo";
 import DOMPurify from "dompurify";
 import { useResolvedTheme } from "~/hooks/usePreferences";
 import { keepMessageAppearance } from "~/lib/message-appearance";
-import { useCallback, useEffect, useRef, useState } from "react";
+import api from "~/services/api";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 interface EmailIframeProps {
 	body: string;
-	inlineImageUrls?: string[];
+	inlineImageUrls?: [string, string][];
 	/** Thread messages are already padded by the conversation */
 	inThread?: boolean;
 }
@@ -34,47 +36,53 @@ interface EmailIframeProps {
 export default function EmailIframe({ body, inThread, inlineImageUrls = [] }: EmailIframeProps) {
 	const iframeRef = useRef<HTMLIFrameElement>(null);
 	const [allowedBody, setAllowedBody] = useState<string>();
-	const [hasExternal, setHasExternal] = useState(false);
-	const inlinePaths = inlineImageUrls.join("\n");
-	const [height, setHeight] = useState(100);
+	const inlinePaths = JSON.stringify(inlineImageUrls);
+	const [frame, setFrame] = useState<{ id: string; html: string; remote: boolean; images: string[] }>();
+	const [loadedFrame, setLoadedFrame] = useState<string>();
+	const [measurement, setMeasurement] = useState<{ id: string; height: number }>();
 	const theme = useResolvedTheme();
 	const sendTheme = useCallback(() => {
-		iframeRef.current?.contentWindow?.postMessage({ __emailTheme: theme }, "*");
-	}, [theme]);
+		if (frame) iframeRef.current?.contentWindow?.postMessage({ kind: "mail-theme", id: frame.id, theme }, "*");
+	}, [frame, theme]);
 	useEffect(sendTheme, [sendTheme]);
-
-	// Listen for height reports from the sandboxed iframe
-	const handleMessage = useCallback(
-		(event: MessageEvent) => {
-			// Only accept messages from our own iframe
-			if (event.source !== iframeRef.current?.contentWindow) return;
-			if (
-				event.data &&
-				typeof event.data === "object" &&
-				event.data.__emailIframeHeight &&
-				typeof event.data.height === "number" &&
-				Number.isFinite(event.data.height) &&
-				event.data.height > 0
-			) {
-				setHeight(event.data.height);
+	useEffect(() => {
+		if (!frame?.images.length || frame.id !== loadedFrame) return;
+		const target = iframeRef.current?.contentWindow;
+		if (!target) return;
+		const controller = new AbortController();
+		async function loadImages(images: string[], id: string) {
+			for (let start = 0; start < images.length && !controller.signal.aborted; start += 4) {
+				await Promise.all(images.slice(start, start + 4).map(async (path, offset) => {
+					const image = await api.getInlineImage(path, controller.signal).catch(() => undefined);
+					if (!controller.signal.aborted && image && /^image\/(png|jpeg|gif|webp|avif|bmp)$/i.test(image.type)) {
+						target?.postMessage({ kind: "mail-cid", id, part: start + offset, image }, "*");
+					}
+				}));
 			}
-		},
-		[],
-	);
+		}
+		void loadImages(frame.images, frame.id);
+		return () => controller.abort();
+	}, [frame, loadedFrame]);
 
 	useEffect(() => {
-		window.addEventListener("message", handleMessage);
-		return () => window.removeEventListener("message", handleMessage);
-	}, [handleMessage]);
+		if (!frame) return;
+		const onMessage = (event: MessageEvent) => {
+			if (event.origin !== "null" || event.source !== iframeRef.current?.contentWindow) return;
+			const data = event.data;
+			if (!data || typeof data !== "object" || data.kind !== "mail-height" || data.id !== frame.id
+				|| !Number.isSafeInteger(data.height) || data.height < 1) return;
+			const height = Math.min(16000, Math.max(64, data.height));
+			setMeasurement((old) => old?.id === frame.id && old.height === height ? old : { id: frame.id, height });
+		};
+		window.addEventListener("message", onMessage);
+		return () => window.removeEventListener("message", onMessage);
+	}, [frame]);
 
-	useEffect(() => {
-		const iframe = iframeRef.current;
-		if (!iframe) return;
-
+	useLayoutEffect(() => {
 		const clean = DOMPurify.sanitize(body, {
 			USE_PROFILES: { html: true },
 			FORBID_TAGS: ["style", "form", "input", "button", "iframe", "video", "audio", "source", "picture", "embed", "object", "link", "meta", "base"],
-			FORBID_ATTR: ["srcset", "background", "poster", "srcdoc", "ping", "formaction"],
+			FORBID_ATTR: ["srcset", "background", "poster", "srcdoc", "ping", "formaction", "data-inline-part"],
 			RETURN_DOM: true,
 			WHOLE_DOCUMENT: true,
 		});
@@ -84,12 +92,21 @@ export default function EmailIframe({ body, inThread, inlineImageUrls = [] }: Em
 		for (const element of content.querySelectorAll("[style], [color], [bgcolor], [text]")) {
 			authoredColors = keepMessageAppearance(element) || authoredColors;
 		}
-		const allowed = new Set(inlinePaths.split("\n").filter(Boolean));
+		const allowed = new Map<string, string>(JSON.parse(inlinePaths));
+		const images: string[] = [];
 		let remote = false;
 		for (const image of content.querySelectorAll("img")) {
 			const src = image.getAttribute("src") || "";
-			if (allowed.has(src)) {
-				image.src = new URL(src, window.location.origin).href;
+			let inline: string | undefined;
+			if (/^cid:/i.test(src)) {
+				try { inline = allowed.get(decodeURIComponent(src.slice(4)).replace(/^<|>$/g, "").toLowerCase()); }
+				catch {}
+			}
+			if (inline) {
+				let part = images.indexOf(inline);
+				if (part === -1) part = images.push(inline) - 1;
+				image.dataset.inlinePart = String(part);
+				image.removeAttribute("src");
 				continue;
 			}
 			if (/^data:image\/(?:png|jpeg|gif|webp|avif|bmp);base64,/i.test(src)) continue;
@@ -115,7 +132,6 @@ export default function EmailIframe({ body, inThread, inlineImageUrls = [] }: Em
 			link.target = "_blank";
 			link.rel = "noopener noreferrer";
 		}
-		setHasExternal(remote);
 		const wrapper = content.ownerDocument.createElement("main");
 		wrapper.id = "message-body";
 		for (const name of ["style", "bgcolor", "text"]) {
@@ -126,32 +142,41 @@ export default function EmailIframe({ body, inThread, inlineImageUrls = [] }: Em
 			}
 		}
 		while (content.firstChild) wrapper.appendChild(content.firstChild);
-		const imageSources = ["data:", ...(allowed.size ? [window.location.origin] : []),
+		const imageSources = ["data:", ...(images.length ? ["blob:"] : []),
 			...(allowedBody === body ? ["https:", "http:"] : [])].join(" ");
 
 		const padding = inThread ? "0" : "24px";
 		const initialMode = !authoredColors && document.documentElement.dataset.mode === "dark" ? "dark" : "light";
-		const heightScript = `<script>
-			const body = document.getElementById("message-body");
-			new ResizeObserver(() => {
-				const height = Math.ceil(body.getBoundingClientRect().height);
-				parent.postMessage({ __emailIframeHeight: true, height: Math.max(1, height) }, "*");
-			}).observe(body);
-			${authoredColors ? "" : `addEventListener("message", (event) => {
-				const mode = event.data?.__emailTheme;
-				if (event.source === parent && (mode === "dark" || mode === "light")) {
-					document.documentElement.dataset.mode = mode;
+		const id = crypto.randomUUID();
+		const script = `<script nonce="${id}">
+			const root = document.getElementById("message-body");
+			const report = () => {
+				const height = Math.ceil(root.getBoundingClientRect().height);
+				if (root.offsetWidth && height > 0) parent.postMessage({ kind: "mail-height", id: "${id}", height }, ${JSON.stringify(location.origin)});
+			};
+			new ResizeObserver(report).observe(root);
+			addEventListener("load", report, { once: true });
+			addEventListener("resize", report);
+			requestAnimationFrame(report);
+			addEventListener("message", (event) => {
+				if (event.source !== parent || event.origin !== ${JSON.stringify(location.origin)}) return;
+				const data = event.data;
+				if (data?.id !== "${id}") return;
+				if (data.kind === "mail-cid" && Number.isSafeInteger(data.part) && data.part >= 0 && data.part < ${images.length} && data.image instanceof Blob) {
+					const url = URL.createObjectURL(data.image);
+					for (const image of root.querySelectorAll('img[data-inline-part="' + data.part + '"]')) image.src = url;
 				}
-			});`}
+				${authoredColors ? "" : `if (data.kind === "mail-theme" && (data.theme === "dark" || data.theme === "light")) {
+					document.documentElement.dataset.mode = data.theme;
+				}`}
+			});
 		<\/script>`;
-		// Use srcdoc so the iframe is truly sandboxed (no same-origin access).
-		// We can't use doc.write() because that requires allow-same-origin.
-		iframe.srcdoc = `<!DOCTYPE html>
+		const html = `<!DOCTYPE html>
 <html data-mode="${initialMode}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src ${imageSources}; script-src 'unsafe-inline';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src ${imageSources}; script-src 'nonce-${id}';">
 <style>
 * { box-sizing: border-box; }
 html {
@@ -173,7 +198,7 @@ body {
 	margin: 0;
 	word-wrap: break-word;
 	overflow-wrap: break-word;
-	overflow: hidden;
+	overflow-y: auto;
 }
 #message-body { display: flow-root; overflow-x: auto; padding: ${padding}; }
 a { color: var(--message-link); }
@@ -207,25 +232,28 @@ ${authoredColors ? "" : `html[data-mode="dark"] {
 </style>
 <meta name="referrer" content="no-referrer">
 </head>
-<body>${wrapper.outerHTML}${heightScript}</body>
+<body>${wrapper.outerHTML}${script}</body>
 </html>`;
+		setFrame({ id, html, remote, images });
 	}, [body, inThread, allowedBody, inlinePaths]);
 
 	return (
 		<div>
-			{hasExternal && allowedBody !== body && (
+			{frame?.remote && allowedBody !== body && (
 				<div className="px-4 py-2">
 					<Button variant="secondary" size="sm" onClick={() => setAllowedBody(body)}>Load external images</Button>
 				</div>
 			)}
-			<iframe
+			{frame && <iframe
+				key={frame.id}
+				srcDoc={frame.html}
 				ref={iframeRef}
 				className="block w-full border-0"
-				onLoad={sendTheme}
-				style={{ height }}
+				onLoad={() => { sendTheme(); setLoadedFrame(frame.id); }}
+				style={{ height: measurement?.id === frame.id ? measurement.height : 144 }}
 				sandbox="allow-scripts allow-popups"
 				title="Email content"
-			/>
+			/>}
 		</div>
 	);
 }

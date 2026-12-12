@@ -4,6 +4,9 @@ import { z } from "zod";
 import type { MailListRow, MailWindow } from "../durableObject";
 import { availableMailboxes, mailboxStub, type MailboxContext } from "../lib/mailbox";
 import { searchFilters } from "../lib/search-options";
+import { logFailure } from "../lib/diagnostics";
+import { identityRegistry } from "../identity";
+import { canWriteMail } from "../../shared/identity";
 
 const inboxes = new Hono<MailboxContext>();
 const base = "/api/v1/inboxes";
@@ -46,13 +49,13 @@ inboxes.get(base, async (c) => {
 		cursor: z.string().max(16000).optional(),
 	}).parse(c.req.query());
 	const filters = searchFilters(c.req.query());
-	const scope = JSON.stringify([input.view, input.view === "search" ? filters : null]);
+	const scope = JSON.stringify([c.var.session.id, c.var.session.revision, input.view, input.view === "search" ? filters : null]);
 	const cursor = input.cursor ? parseCursor(input.cursor) : null;
 	if (input.cursor && (!cursor || cursor.scope !== scope || cursor.time > cursor.asOf)) {
 		return c.json({ error: "Invalid page cursor." }, 400);
 	}
 	const asOf = cursor?.asOf ?? Date.now() / 86400000 + 2440587.5;
-	const boxes = await availableMailboxes(c.env);
+	const boxes = await availableMailboxes(c.env, c.var.session.id);
 	let page: Item[] = [], unread = 0;
 	try {
 		for (let i = 0; i < boxes.length; i += width) {
@@ -74,7 +77,7 @@ inboxes.get(base, async (c) => {
 			page = page.sort(order).slice(0, input.limit + 1);
 		}
 	} catch (error) {
-		console.error("Could not read inbox page", error);
+		logFailure("unified-inbox-page", error, c.var.requestId);
 		return c.json({ error: "One or more mailboxes are unavailable. Retry this page." }, 503);
 	}
 	const more = page.length > input.limit;
@@ -92,7 +95,7 @@ inboxes.post(base + "/bulk", bodyLimit({ maxSize: 128 * 1024 }), async (c) => {
 		items: z.array(z.object({ mailboxId: z.string().max(254), id: z.string().min(1).max(128) })).min(1).max(100),
 		action: z.enum(["read", "unread", "star", "unstar", "archive", "delete"]),
 	}).parse(await c.req.json());
-	const available = new Set((await availableMailboxes(c.env)).map((box) => box.id));
+	const available = new Set((await availableMailboxes(c.env, c.var.session.id)).filter(({ role }) => canWriteMail(role)).map((box) => box.id));
 	const groups = new Map<string, Set<string>>();
 	for (const item of input.items) {
 		const ids = groups.get(item.mailboxId) || new Set();
@@ -105,6 +108,8 @@ inboxes.post(base + "/bulk", bodyLimit({ maxSize: 128 * 1024 }), async (c) => {
 		results.push(...await Promise.all(entries.slice(i, i + width).map(async ([mailboxId, ids]) => {
 			if (!available.has(mailboxId)) return { mailboxId, error: "Mailbox unavailable." };
 			try {
+				const role = await identityRegistry(c.env).role(c.var.session.id, mailboxId);
+				if (!canWriteMail(role ?? undefined)) return { mailboxId, error: "Mailbox unavailable." };
 				const result = await mailboxStub(c.env, mailboxId).applyBulk({
 					ids: [...ids], folder: input.view === "inbox" ? "inbox" : undefined,
 					threaded: input.view === "inbox",
@@ -113,7 +118,7 @@ inboxes.post(base + "/bulk", bodyLimit({ maxSize: 128 * 1024 }), async (c) => {
 				if (typeof result !== "number") return { mailboxId, error: result === "busy" ? "A selected draft is being sent." : "Action unavailable." };
 				return { mailboxId, affected: result };
 			} catch (error) {
-				console.error("Mailbox bulk action failed", error);
+				logFailure("unified-bulk-action", error, c.var.requestId);
 				return { mailboxId, error: "Could not update this mailbox." };
 			}
 		})));

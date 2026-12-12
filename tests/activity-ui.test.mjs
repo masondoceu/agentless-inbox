@@ -16,6 +16,8 @@ test("polling, reconnect, unread indicators and notifications share mailbox acti
 	t.after(() => browser.close());
 	const boxes = ["one@example.com", "two@example.com"];
 	for (const email of boxes) await app.request("/api/v1/mailboxes", { method: "POST", json: { email, name: email } });
+	const user = await (await app.request("/api/v1/session")).json();
+	const cursorKey = "agentless-arrival-cursors:" + user.id;
 	const [one, two] = boxes;
 	const path = "/mailbox/" + one + "/emails/inbox";
 	const receive = async (box, id, subject, references) => {
@@ -66,10 +68,27 @@ test("polling, reconnect, unread indicators and notifications share mailbox acti
 		await poll;
 	};
 	const notices = (page) => page.evaluate(() => window.delivered.map(({ title, options }) => ({ title, options })));
+	const waitCursor = (page, address, received) => page.waitForFunction(async ({ key, address, received }) => {
+		const database = "agentless-mail-activity";
+		if (!(await indexedDB.databases()).some(({ name }) => name === database)) return false;
+		const db = await new Promise((resolve, reject) => {
+			const open = indexedDB.open(database);
+			open.onsuccess = () => resolve(open.result);
+			open.onerror = () => reject(open.error);
+		});
+		try {
+			const cursors = await new Promise((resolve, reject) => {
+				const read = db.transaction("cursors", "readonly").objectStore("cursors").get(key);
+				read.onsuccess = () => resolve(read.result || []);
+				read.onerror = () => reject(read.error);
+			});
+			return address ? new Map(cursors).get(address) === received : cursors.length === 2;
+		} finally { db.close(); }
+	}, { key: cursorKey, address, received });
 
 	await main.goto(settings);
 	await title(main, 1);
-	await main.waitForFunction(() => JSON.parse(localStorage.getItem("agentless-arrival-cursors") || "[]").length === 2);
+	await waitCursor(main);
 	assert.equal(await main.evaluate(() => window.promptCalls), 0);
 	assert.equal((await notices(main)).length, 0);
 	await ui(main, "Desktop notifications").check();
@@ -117,8 +136,13 @@ test("polling, reconnect, unread indicators and notifications share mailbox acti
 	await title(main, 2);
 	assert.equal(await editor.innerText(), "Composition survives");
 	await other.getByText("Arrived offline", { exact: true }).waitFor();
-	await main.waitForFunction(() => new Map(JSON.parse(localStorage.getItem("agentless-arrival-cursors"))).get("two@example.com") === 1);
-	assert.equal((await notices(main)).length + (await notices(other)).length, 2);
+	await waitCursor(main, two, 1);
+	await Promise.any([main, other].map((page) => page.waitForFunction(
+		(address) => window.delivered.some(({ title }) => title.includes(address)), two,
+	)));
+	const delivered = (await notices(main)).concat(await notices(other));
+	assert.equal(delivered.length, 2);
+	assert.equal(new Set(delivered.map(({ options }) => options.tag)).size, 2);
 
 	await other.reload();
 	await title(other, 2);

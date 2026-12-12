@@ -1,5 +1,36 @@
 # Changelog
 
+## v105-indev.2 · Identity Edition
+
+- Recheck the access revision before returning sensitive reads, scope unified cursors to a session and check write grants at bulk dispatch.
+- Guard shared draft edits, direct discard and sending with the draft revision. Check the actor and identity on repeated send receipts.
+- Disable sending identities when their alias is withdrawn. Record primary settings changes and legacy alias imports in the audit log.
+- Protect unsaved settings, avoid substituting a different mailbox on stale links, and keep user edits to formatted signatures.
+- Align the development Workers types with Wrangler’s existing 5.20261208.1 dependency to satisfy the Vite plugin’s peer requirement.
+- Adopt AGPL-3.0-only for the combined project. Preserve Cloudflare's Apache terms and include distribution notices and an operator-configured source link.
+
+No new storage or Wrangler migrations. [Review](docs/audits/v105-indev.2.md) · [Source distribution](docs/licensing.md)
+
+## v105-indev.1 · Identity Edition
+
+- Bind application users to verified Cloudflare Access principals. Add explicit administrator bootstrap, user approval, and per-mailbox Owner, Member and Reader grants.
+- Limit correspondence, aggregate search, notifications and counters to authorized mailboxes. Scope browser draft recovery and notification preferences by user.
+- Coordinate notification cursors across tabs in IndexedDB and isolate delayed sends from recreated mailboxes.
+- Route incoming aliases by the SMTP envelope, record the original recipient, and select authorized sending identities with their own signatures and Reply-To.
+- Unify Settings and add administration for users, mailboxes, permissions, aliases, domains and audit history.
+
+Wrangler migration `v2` adds the administrative Durable Object and retains `v1`. Mailbox SQLite migration `13_mail_identity` adds envelope and identity metadata while retaining stored mail and send attempts. [Administration and upgrade guide](docs/administration.md)
+
+## v104-indev.1 · Quality of DEATH Edition
+
+- Isolate reading, composer and navigation failures and add independent recovery for application startup.
+- Keep HTML messages visible during viewport changes and reject stale iframe measurements.
+- Preserve local draft edits across tabs and guard discard and submission after conflicts or lost responses.
+- Keep mailbox data until removal from the R2 directory is confirmed. Bound conversation and MIME processing and distinguish API failures from empty data.
+- Update security-sensitive dependencies and add fault-injection coverage.
+
+Mailbox SQLite migration `12_mailbox_removal` tracks pending directory removal. The Worker Durable Object migration remains `v1`. [Audit report](docs/audits/v104.md)
+
 ## v103-indev.1 · Quality of Life Edition
 
 - Keep the selected message expanded when a conversation loads, including saved replies in Drafts.

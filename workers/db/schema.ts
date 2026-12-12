@@ -1,5 +1,6 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import { sqliteTable, text, integer } from "drizzle-orm/sqlite-core";
@@ -35,6 +36,9 @@ export const emails = sqliteTable("emails", {
 	draft_revision: integer("draft_revision").notNull().default(0),
 	draft_write_id: text("draft_write_id"),
 	compose_mode: text("compose_mode"),
+	envelope_to: text("envelope_to"),
+	identity_id: text("identity_id"),
+	signature_body: text("signature_body"),
 });
 
 export const attachments = sqliteTable("attachments", {

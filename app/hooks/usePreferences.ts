@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import { useSyncExternalStore } from "react";
 
-export const preferenceKey = "agentless-preferences";
+import { preferenceKey, systemThemeQuery } from "shared/recovery";
+import { userStorageKey } from "~/lib/session";
 export const defaultListWidth = 380;
 export const pollIntervals = [15, 30, 60, 120] as const;
 
@@ -30,13 +31,17 @@ function readPreferences(): Preferences {
 	try {
 		const saved = JSON.parse(localStorage.getItem(preferenceKey) || "{}") as Partial<Preferences>;
 		const result = { ...defaults };
-		for (const key of ["snippets", "indicators", "autoRefresh", "desktop", "sound", "previews", "shortcuts"] as const) {
+		const privatePrefs = JSON.parse(localStorage.getItem(userStorageKey(preferenceKey)) || "{}") as Partial<Preferences>;
+		for (const key of ["snippets", "autoRefresh", "shortcuts"] as const) {
 			if (typeof saved[key] === "boolean") result[key] = saved[key];
+		}
+		for (const key of ["indicators", "desktop", "sound", "previews"] as const) {
+			if (typeof privatePrefs[key] === "boolean") result[key] = privatePrefs[key];
 		}
 		if (saved.theme === "light" || saved.theme === "dark") result.theme = saved.theme;
 		if (saved.density === "compact" || saved.density === "comfortable") result.density = saved.density;
 		if (saved.interval && pollIntervals.includes(saved.interval)) result.interval = saved.interval;
-		if (Array.isArray(saved.muted)) result.muted = saved.muted.filter((id) => typeof id === "string");
+		if (Array.isArray(privatePrefs.muted)) result.muted = privatePrefs.muted.filter((id) => typeof id === "string");
 		if (typeof saved.listRatio === "number" && saved.listRatio > 0 && saved.listRatio < 1) result.listRatio = saved.listRatio;
 		return result;
 	} catch {
@@ -48,14 +53,18 @@ export const usePreferences = create<Preferences>(() => defaults);
 
 export function setPreference<K extends keyof Preferences>(key: K, value: Preferences[K]) {
 	usePreferences.setState({ [key]: value } as Pick<Preferences, K>);
-	try { localStorage.setItem(preferenceKey, JSON.stringify(usePreferences.getState())); } catch { /* session only */ }
+	try {
+		const { desktop, sound, previews, muted, indicators, ...visual } = usePreferences.getState();
+		localStorage.setItem(preferenceKey, JSON.stringify(visual));
+		localStorage.setItem(userStorageKey(preferenceKey), JSON.stringify({ desktop, sound, previews, muted, indicators }));
+	} catch {}
 }
 
 export function syncPreferences() {
 	usePreferences.setState(readPreferences());
 }
 
-export const systemThemeQuery = "(prefers-color-scheme: dark)";
+export { preferenceKey, systemThemeQuery } from "shared/recovery";
 
 function watchSystemTheme(listener: () => void) {
 	const media = matchMedia(systemThemeQuery);
@@ -68,12 +77,3 @@ export function useResolvedTheme() {
 	const systemDark = useSyncExternalStore(watchSystemTheme, () => matchMedia(systemThemeQuery).matches, () => false);
 	return theme === "system" ? (systemDark ? "dark" : "light") : theme;
 }
-
-export const initialAppearance = `(() => {
-	let prefs = {};
-	try { prefs = JSON.parse(localStorage.getItem(${JSON.stringify(preferenceKey)}) || "{}") || {}; } catch {}
-	const root = document.documentElement;
-	root.dataset.mode = prefs.theme === "dark" || prefs.theme !== "light" && matchMedia(${JSON.stringify(systemThemeQuery)}).matches ? "dark" : "light";
-	root.dataset.density = prefs.density === "compact" || prefs.density === "comfortable" ? prefs.density : "default";
-	root.dataset.snippets = String(prefs.snippets !== false);
-})()`;

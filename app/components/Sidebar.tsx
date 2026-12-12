@@ -1,5 +1,6 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import { Badge, Button, Dialog, Input, Tooltip } from "@cloudflare/kumo";
@@ -24,6 +25,7 @@ import { useCreateFolder, useFolders } from "~/queries/folders";
 import { useMailbox, useMailboxes } from "~/queries/mailboxes";
 import { useUIStore } from "~/hooks/useUIStore";
 import { useMailShortcuts } from "~/hooks/useMailShortcuts";
+import { canWriteMail, mailboxSegment } from "shared/identity";
 
 const FOLDER_ICONS: Record<string, React.ReactNode> = {
 	[Folders.INBOX]: <TrayIcon size={18} weight="regular" />,
@@ -79,14 +81,17 @@ function FolderLink({
 	);
 }
 
-export default function Sidebar({ onCompose }: { onCompose?: () => void } = {}) {
-	const { mailboxId } = useParams<{ mailboxId: string }>();
+export default function Sidebar({ onCompose, settingsMailbox }: { onCompose?: () => void; settingsMailbox?: string } = {}) {
+	const { mailboxId: routeMailbox } = useParams<{ mailboxId: string }>();
+	const candidate = settingsMailbox || routeMailbox;
 	const navigate = useNavigate();
 	const { pathname } = useLocation();
-	const { data: folders = [] } = useFolders(mailboxId);
 	const createFolderMutation = useCreateFolder();
 	const { startCompose, openComposeModal, closeSidebar, isSidebarOpen } = useUIStore();
-	const { data: currentMailbox } = useMailbox(mailboxId);
+	const { data: currentMailbox } = useMailbox(candidate);
+	const mailboxId = currentMailbox ? candidate : undefined;
+	const { data: folders = [] } = useFolders(mailboxId);
+	const writable = canWriteMail(currentMailbox?.role) && !settingsMailbox;
 	const { data: mailboxes = [] } = useMailboxes();
 	const [isCreateFolderOpen, setIsCreateFolderOpen] = useState(false);
 	const [newFolderName, setNewFolderName] = useState("");
@@ -96,7 +101,7 @@ export default function Sidebar({ onCompose }: { onCompose?: () => void } = {}) 
 		else startCompose();
 		closeSidebar();
 	};
-	useMailShortcuts({ c: mailboxId || onCompose ? compose : undefined, escape: isSidebarOpen ? closeSidebar : undefined });
+	useMailShortcuts({ c: writable || onCompose ? compose : undefined, escape: isSidebarOpen ? closeSidebar : undefined });
 
 	const customFolders = useMemo(
 		() =>
@@ -161,7 +166,7 @@ export default function Sidebar({ onCompose }: { onCompose?: () => void } = {}) 
 			</div>
 
 			{/* Compose */}
-			{(mailboxId || onCompose) && <div className="px-3 py-3">
+			{(writable || onCompose) && <div className="px-3 py-3">
 				<Button
 					variant="primary"
 					icon={<PencilSimpleIcon size={16} />}
@@ -181,7 +186,7 @@ export default function Sidebar({ onCompose }: { onCompose?: () => void } = {}) 
 				{mailboxId && SYSTEM_FOLDER_LINKS.map((folder) => (
 					<FolderLink
 						key={folder.id}
-						to={`/mailbox/${mailboxId}/emails/${folder.id}`}
+						to={`/mailbox/${mailboxSegment(mailboxId)}/emails/${folder.id}`}
 						icon={FOLDER_ICONS[folder.id]}
 						label={folder.label}
 						unreadCount={getUnreadCount(folder.id)}
@@ -192,13 +197,13 @@ export default function Sidebar({ onCompose }: { onCompose?: () => void } = {}) 
 					label="Contacts" onClick={handleNavClick} />}
 
 				{/* Custom folders */}
-				{customFolders.length > 0 && (
+				{mailboxId && customFolders.length > 0 && (
 					<div className="pt-5">
 						<div className="flex items-center justify-between px-3 mb-1.5">
 							<span className="text-xs uppercase tracking-wider font-semibold text-kumo-subtle">
 								Folders
 							</span>
-							<Tooltip content="New folder" asChild>
+							{writable && <Tooltip content="New folder" asChild>
 								<Button
 									variant="ghost"
 									shape="square"
@@ -207,12 +212,12 @@ export default function Sidebar({ onCompose }: { onCompose?: () => void } = {}) 
 									onClick={() => setIsCreateFolderOpen(true)}
 									aria-label="Create new folder"
 								/>
-							</Tooltip>
+							</Tooltip>}
 						</div>
 						{customFolders.map((folder) => (
 							<FolderLink
 								key={folder.id}
-								to={`/mailbox/${mailboxId}/emails/${folder.id}`}
+								to={`/mailbox/${mailboxSegment(mailboxId)}/emails/${folder.id}`}
 								icon={<FolderIcon size={18} />}
 								label={folder.name}
 								unreadCount={folder.unreadCount}
@@ -223,7 +228,7 @@ export default function Sidebar({ onCompose }: { onCompose?: () => void } = {}) 
 				)}
 
 				{/* Add folder button when no custom folders */}
-				{mailboxId && customFolders.length === 0 && (
+				{writable && customFolders.length === 0 && (
 					<div className="pt-5">
 						<div className="flex items-center justify-between px-3 mb-1.5">
 							<span className="text-xs uppercase tracking-wider font-semibold text-kumo-subtle">

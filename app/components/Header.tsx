@@ -1,5 +1,6 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import { Button, Input, Tooltip } from "@cloudflare/kumo";
@@ -7,6 +8,7 @@ import { GearSixIcon, ListIcon, MagnifyingGlassIcon, XIcon } from "@phosphor-ico
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { useUIStore } from "~/hooks/useUIStore";
+import { mailboxSegment } from "shared/identity";
 import { useMailShortcuts } from "~/hooks/useMailShortcuts";
 
 export default function Header({ aggregate = false }: { aggregate?: boolean } = {}) {
@@ -35,7 +37,7 @@ export default function Header({ aggregate = false }: { aggregate?: boolean } = 
 	const performSearch = () => {
 		if ((mailboxId || aggregate) && searchQuery.trim()) {
 			const q = searchQuery.trim();
-			navigate(`${aggregate ? "/inboxes" : `/mailbox/${mailboxId}/search`}?q=${encodeURIComponent(q)}`);
+			navigate(`${aggregate ? "/inboxes" : `/mailbox/${mailboxSegment(mailboxId!)}/search`}?q=${encodeURIComponent(q)}`);
 			setIsSearchExpanded(false);
 		}
 	};
@@ -44,7 +46,7 @@ export default function Header({ aggregate = false }: { aggregate?: boolean } = 
 		setSearchQuery("");
 		if (aggregate) navigate("/inboxes");
 		if (location.pathname.includes("/search") && mailboxId) {
-			navigate(`/mailbox/${mailboxId}/emails/inbox`);
+			navigate(`/mailbox/${mailboxSegment(mailboxId!)}/emails/inbox`);
 		}
 	};
 
@@ -61,7 +63,7 @@ export default function Header({ aggregate = false }: { aggregate?: boolean } = 
 		}
 	};
 
-	const isSettingsActive = location.pathname.includes("/settings") || location.pathname === "/preferences";
+	const isSettingsActive = location.pathname === "/settings";
 
 	return (
 		<header className="flex items-center gap-2 px-3 py-2.5 bg-kumo-base border-b border-kumo-line sticky top-0 z-10 md:px-5 md:gap-4">
@@ -133,13 +135,9 @@ export default function Header({ aggregate = false }: { aggregate?: boolean } = 
 						variant={isSettingsActive ? "secondary" : "ghost"}
 						shape="square"
 						icon={<GearSixIcon size={20} />}
-						onClick={() =>
-							navigate(
-								!mailboxId ? "/preferences" : isSettingsActive
-									? `/mailbox/${mailboxId}/emails/inbox`
-									: `/mailbox/${mailboxId}/settings`,
-							)
-						}
+						onClick={() => navigate(mailboxId
+							? "/settings?" + new URLSearchParams({ section: "mailboxes", mailbox: mailboxId })
+							: "/settings")}
 						aria-label="Settings"
 					/>
 				</Tooltip>

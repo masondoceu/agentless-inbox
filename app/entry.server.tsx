@@ -1,11 +1,17 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import type { AppLoadContext, EntryContext } from "react-router";
-import { ServerRouter } from "react-router";
+import { ServerRouter, type HandleErrorFunction } from "react-router";
 import { isbot } from "isbot";
 import { renderToReadableStream } from "react-dom/server";
+import { logFailure } from "../workers/lib/diagnostics";
+
+export const handleError: HandleErrorFunction = (error, { request, context }) => {
+	if (!request.signal.aborted) logFailure("router-render", error, context.cloudflare.requestId);
+};
 
 export default async function handleRequest(
   request: Request,
@@ -26,7 +32,7 @@ export default async function handleRequest(
         // errors encountered during initial shell rendering since they'll
         // reject and get logged in handleDocumentRequest.
         if (shellRendered) {
-          console.error(error);
+          logFailure("router-stream", error, _loadContext.cloudflare.requestId);
         }
       },
     }

@@ -1,5 +1,6 @@
+// modified by the Agentless Inbox project from Agentic Inbox (20260417.48039bb)
 // Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+// Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
 import { useQuery } from "@tanstack/react-query";
@@ -24,7 +25,7 @@ export function useSearchEmails(
 		queryKey: mailboxId && query
 			? queryKeys.search.results(mailboxId, query, page)
 			: ["search", "_disabled"],
-		queryFn: async () => {
+		queryFn: async ({ signal }) => {
 			const parsed = parseSearchQuery(query);
 			const params: Record<string, string> = {
 				page: String(page),
@@ -43,7 +44,7 @@ export function useSearchEmails(
 				params.is_starred = String(parsed.is_starred);
 			if (parsed.has_attachment) params.has_attachment = "true";
 
-			const data = await api.searchEmails(mailboxId!, params) as
+			const data = await api.searchEmails(mailboxId!, params, signal) as
 				| SearchResponse
 				| Email[];
 			if (data && typeof data === "object" && "emails" in data) {

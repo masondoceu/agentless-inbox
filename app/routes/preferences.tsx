@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { notificationPermission, unlockMailSound } from "~/components/MailActivityMonitor";
 import { pollIntervals, setPreference, usePreferences } from "~/hooks/usePreferences";
 import { useMailboxes } from "~/queries/mailboxes";
-import { MailboxLayout } from "./mailbox";
+import { redirect } from "react-router";
 
 const selectStyle = "rounded-md border border-kumo-line bg-kumo-base px-2 py-1.5 text-sm";
 
@@ -16,7 +16,11 @@ function Toggle({ children, checked, onChange, disabled }: {
 	</label>;
 }
 
-export default function PreferencesRoute() {
+export function loader() { return redirect("/settings"); }
+
+export default function PreferencesRoute() { return null; }
+
+export function PreferencesSettings() {
 	const prefs = usePreferences();
 	const { data: mailboxes = [] } = useMailboxes();
 	const [permission, setPermission] = useState<ReturnType<typeof notificationPermission> | null>(null);
@@ -36,9 +40,7 @@ export default function PreferencesRoute() {
 		setPreference("desktop", result === "granted");
 	}
 	const sheet = "space-y-3 rounded-lg border border-kumo-line bg-kumo-base p-4 sm:p-5";
-	return <MailboxLayout>
-		<div className="h-full overflow-y-auto px-4 py-4 md:px-8 md:py-6">
-			<div className="max-w-2xl space-y-5">
+	return <div className="space-y-5">
 				<h1 className="text-lg font-semibold">Preferences</h1>
 				<section className={sheet}>
 					<h2 className="text-sm font-medium">Appearance</h2>
@@ -95,7 +97,5 @@ export default function PreferencesRoute() {
 						</dl>
 					</details>
 				</section>
-			</div>
-		</div>
-	</MailboxLayout>;
+	</div>;
 }

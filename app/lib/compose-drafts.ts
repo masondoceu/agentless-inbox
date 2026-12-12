@@ -1,5 +1,6 @@
 import type { ComposeMode } from "~/hooks/useUIStore";
 import type { Email } from "~/types";
+import { userStorageKey } from "~/lib/session";
 
 export interface ComposeFields {
 	to: string;
@@ -22,6 +23,10 @@ export interface ComposeFile {
 
 export interface DraftSnapshot {
 	id: string;
+	journal?: string;
+	sendUncertain?: boolean;
+	identityId?: string;
+	signatureBody?: string;
 	revision: number;
 	writeId: string;
 	published?: boolean;
@@ -41,11 +46,24 @@ export function emailReferences(email?: Email | null): string[] {
 	} catch { return []; }
 }
 
-const tabKey = (mailbox: string) => `agentless-compose:${mailbox}`;
+const tabKey = (mailbox: string) => userStorageKey(`agentless-compose:${mailbox}`);
+const pending = new Map<string, Promise<void>>();
+
+function writeJournal(mailbox: string, write: () => Promise<void>) {
+	const job = (pending.get(mailbox) || Promise.resolve()).catch(() => {}).then(write);
+	pending.set(mailbox, job);
+	const clear = () => { if (pending.get(mailbox) === job) pending.delete(mailbox); };
+	void job.then(clear, clear);
+	return job;
+}
+
+function journalKey(mailbox: string, id: string, journal?: string) {
+	return journal ? [mailbox, id, journal] : [mailbox, id];
+}
 
 async function drafts<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest<T>) {
 	const db = await new Promise<IDBDatabase>((resolve, reject) => {
-		const req = indexedDB.open("agentless-compose", 1);
+		const req = indexedDB.open(userStorageKey("agentless-compose"), 1);
 		req.onupgradeneeded = () => req.result.createObjectStore("drafts");
 		req.onerror = () => reject(req.error);
 		req.onsuccess = () => resolve(req.result);
@@ -63,18 +81,28 @@ async function drafts<T>(mode: IDBTransactionMode, action: (store: IDBObjectStor
 }
 
 export async function rememberDraft(mailbox: string, snapshot: DraftSnapshot, active = true) {
-	if (active) sessionStorage.setItem(tabKey(mailbox), snapshot.id);
-	await drafts("readwrite", (store) => store.put(snapshot, [mailbox, snapshot.id]));
+	const saved = { ...snapshot };
+	const key = journalKey(mailbox, saved.id, saved.journal);
+	await writeJournal(mailbox, async () => {
+		await drafts("readwrite", (store) => store.put(saved, key));
+		if (active) sessionStorage.setItem(tabKey(mailbox), key.slice(1).join("/"));
+	});
 }
 
-export async function forgetDraft(mailbox: string, id: string) {
-	if (sessionStorage.getItem(tabKey(mailbox)) === id) sessionStorage.removeItem(tabKey(mailbox));
-	await drafts("readwrite", (store) => store.delete([mailbox, id]));
+export async function forgetDraft(mailbox: string, id: string, journal?: string) {
+	const key = journalKey(mailbox, id, journal);
+	await writeJournal(mailbox, async () => {
+		if (sessionStorage.getItem(tabKey(mailbox)) === key.slice(1).join("/")) sessionStorage.removeItem(tabKey(mailbox));
+		await drafts("readwrite", (store) => store.delete(key));
+	});
 }
 
 export async function recoverDraft(mailbox: string): Promise<DraftSnapshot | undefined> {
-	const id = sessionStorage.getItem(tabKey(mailbox));
-	if (id) return drafts("readonly", (store) => store.get([mailbox, id]));
+	const pointer = sessionStorage.getItem(tabKey(mailbox));
+	if (pointer) {
+		const [id, journal] = pointer.split("/");
+		return drafts("readonly", (store) => store.get(journalKey(mailbox, id, journal)));
+	}
 }
 
 export function draftFiles(email?: Email | null): ComposeFile[] {
