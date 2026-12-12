@@ -3,6 +3,7 @@
 // Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
+import { useQueryClient } from "@tanstack/react-query";
 import { useKumoToastManager } from "@cloudflare/kumo";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router";
@@ -41,6 +42,7 @@ export default function EmailPanel({ emailId, origin, onClose, onCompose }: {
 }) {
 	const { mailboxId: routeMailbox, folder } = useParams<{ mailboxId: string; folder: string }>();
 	const mailboxId = origin || routeMailbox;
+	const client = useQueryClient();
 	const { data: email, error: emailError, refetch: refetchEmail } = useEmail(mailboxId, emailId);
 	const { data: threadRepliesRaw, error: threadError, refetch: refetchThread } = useThreadReplies(mailboxId, email?.thread_id);
 	const updateEmail = useUpdateEmail();
@@ -112,7 +114,7 @@ export default function EmailPanel({ emailId, origin, onClose, onCompose }: {
 		return nonDrafts.length > 0 ? nonDrafts[0] : email;
 	}, [allMessages, draftMessageIds, email]);
 
-	const moveToFolders = useMemo(() => { const cur = folder || email?.folder_id; return folders.filter((f) => f.id !== cur); }, [folders, folder, email?.folder_id]);
+	const moveToFolders = useMemo(() => { const cur = folder || email?.folder_id; return folders.filter((f) => f.id !== cur && f.id !== Folders.DRAFT); }, [folders, folder, email?.folder_id]);
 
 	const actionError = (error: unknown) => toastManager.add({ title: requestProblem(error, "Could not update this message."), variant: "error" });
 	const toggleStar = () => { if (mailboxId && email) updateEmail.mutate({ mailboxId, id: email.id, data: { starred: !email.starred } }, { onError: actionError }); };
@@ -222,6 +224,18 @@ export default function EmailPanel({ emailId, origin, onClose, onCompose }: {
 					}
 				}}
 				onMove={handleMove}
+				onSender={mailboxId && currentMailbox?.role==="owner" && email.sender && email.folder_id!=="sent" ? async list=>{
+					const address = email.sender.trim().toLowerCase();
+					if (!confirm((list==="safe"?"Allow ":"Block ")+address+"?")) return;
+					try {
+						const {config} = await api.postmaster(mailboxId);
+						const other = list==="safe"?"blocked":"safe";
+						config[other]=config[other].filter(value=>value!==address);
+						if (!config[list].includes(address)) config[list].push(address);
+						await api.saveRules(mailboxId,config);
+						await client.invalidateQueries({queryKey:["postmaster",mailboxId]});
+					} catch (error) { actionError(error); }
+				}:undefined}
 				onViewSource={() => setSourceViewEmail(email)}
 				onAddContact={writable && correspondents.length ? () => setContactAddresses(correspondents) : undefined}
 				onDelete={handleDelete}

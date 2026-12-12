@@ -20,18 +20,23 @@ The registry associates an internal ID with the pair of verified claims `iss` an
 | Download attachments, CID images and original MIME | Yes | Yes | Yes | — |
 | Read and export contacts and read recipient suggestions | Yes | Yes | Yes | — |
 | Compose, save drafts, send, reply and forward | — | Yes | Yes | — |
-| Import mail, change read/star state, move or delete mail and manage folders | — | Yes | Yes | — |
+| Import mail, change read/star state, move, mark as spam or delete mail | — | Yes | Yes | — |
 | Create, change, import or remove contacts | — | Yes | Yes | — |
 | Read mailbox settings, aliases and available identities | Yes | Yes | Yes | Aliases and directory only |
 | Change the account, primary signature and sending identities | — | — | Yes | — |
 | Grant or revoke access to the mailbox | — | — | Yes | Yes, explicitly |
 | Remove the mailbox | — | — | Yes | Yes, explicitly |
 | Allocate, change or remove incoming aliases | — | — | — | Yes |
+| Manage folders, rules, lists, automatic replies and execution history | — | — | Yes | — |
 | Approve users, change administrative roles and read the audit log | — | — | — | Yes |
 
 Roles combine when an administrator receives an explicit mailbox grant. The admin catalog shows addresses and access counts. Read state, stars, folders, contacts, sent messages and server-side drafts are shared by everyone with a mailbox grant. Browser draft journals and temporary files are separate by authenticated user and mailbox. Reader use leaves persisted message state unchanged.
 
 Role changes use a mailbox permission revision to detect competing edits. Revocation applies on subsequent authorization checks. The browser rechecks the session on focus, reconnect and a periodic poll, and discards the old in-memory view when the user or their access revision changes. A different user starts from the mailbox directory. Sensitive API reads check the access revision again before returning a successful response. Unified cursors are scoped to the same principal and revision. A batch checks write access for each mailbox at dispatch. The final check cannot cancel a response already streaming or an operation already dispatched. A completed operation or mail accepted by the provider remains completed. This mechanism cannot retract copies previously exported or shown.
+
+## Upgrade from v105-indev.2
+
+Review the [Postmaster migration and deployment policies](postmaster.md). Automatic sending is disabled by default. Keep the previous namespaces and bucket.
 
 ## Upgrade from v105-indev.1
 

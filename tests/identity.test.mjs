@@ -88,6 +88,16 @@ test("mailbox authorization applies to shared state, direct reads, aggregate rea
 	await grant(app, shared, reader.user, "reader", { auth: owner.auth, administrative: false });
 	await grant(app, shared, member.user, "member", { auth: owner.auth, administrative: false });
 	await api(app, path + "/permissions", 404, { authHeaders: member.auth });
+	await api(app, path + "/postmaster", 404);
+	await api(app, path + "/postmaster", 200, {authHeaders:owner.auth});
+	for (const participant of [member, reader]) {
+		await api(app, path + "/folders", 200, {authHeaders:participant.auth});
+		await api(app, path + "/folders", 403, json("POST",{name:"Denied"},participant.auth));
+		await api(app, path + "/postmaster", 403, {authHeaders:participant.auth});
+		await api(app, path + "/postmaster/runs", 403, {authHeaders:participant.auth});
+		await api(app, path + "/postmaster", 403, json("PUT",{},participant.auth));
+		await api(app, path + "/postmaster/run", 403, json("POST",{},participant.auth));
+	}
 	await api(app, path + "/permissions", 403, json("PUT", { userId: member.user.id, role: "owner", revision: 0 }, member.auth));
 	await api(app, admin + "/audit", 403, { authHeaders: member.auth });
 	await api(app, admin + "/users/" + member.user.id, 403,

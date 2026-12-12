@@ -2,12 +2,14 @@ import { Button, useKumoToastManager } from "@cloudflare/kumo";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Folders } from "shared/folders";
+import { useMailbox } from "~/queries/mailboxes";
 import { useUIStore } from "~/hooks/useUIStore";
 import { queryKeys } from "~/queries/keys";
 import api from "~/services/api";
 import type { Email, Folder } from "~/types";
 
 export function useMessageSelection(mailboxId: string | undefined, emails: Email[], folders: Folder[], view: string, folder?: string) {
+	const {data:box} = useMailbox(mailboxId);
 	const [selected, setSelected] = useState<Set<string>>(new Set());
 	const [working, setWorking] = useState(false);
 	const [bulkAction, setBulkAction] = useState("");
@@ -41,7 +43,14 @@ export function useMessageSelection(mailboxId: string | undefined, emails: Email
 		setWorking(true);
 		try {
 			const move = bulkAction.startsWith("move:");
-			await api.bulk(mailboxId, {
+			if (bulkAction==="rules") {
+				const {config} = await api.postmaster(mailboxId);
+				let after = 0;
+				do {
+					const page = await api.runRules(mailboxId,{ids:[...selected],preview:false,revision:config.revision,after});
+					after = page.next || 0;
+				} while (after && currentView.current===viewKey);
+			} else await api.bulk(mailboxId, {
 				ids: [...selected], folder, threaded: Boolean(folder),
 				action: move ? "move" : bulkAction, folderId: move ? bulkAction.slice(5) : undefined,
 			});
@@ -59,7 +68,7 @@ export function useMessageSelection(mailboxId: string | undefined, emails: Email
 		}
 	};
 
-	return { emails, folders, folder, includesPermanent, selected, setSelected, working, bulkAction, setBulkAction, allSelected, selectRow, applySelection };
+	return { owner:box?.role==="owner", emails, folders, folder, includesPermanent, selected, setSelected, working, bulkAction, setBulkAction, allSelected, selectRow, applySelection };
 }
 
 type Selection = ReturnType<typeof useMessageSelection>;
@@ -77,6 +86,7 @@ export function SelectionBar({ selection }: { selection: Selection }) {
 									className="rounded-md border border-kumo-line bg-kumo-base px-2 py-1 text-sm"
 									onChange={(event) => setBulkAction(event.target.value)}>
 									<option value="">Actions</option>
+									{selection.owner && <option value="rules">Apply local rules</option>}
 									<option value="read">Mark as read</option>
 									<option value="unread">Mark as unread</option>
 									<option value="star">Add to Starred</option>
@@ -84,7 +94,7 @@ export function SelectionBar({ selection }: { selection: Selection }) {
 									{folder !== Folders.ARCHIVE && <option value={`move:${Folders.ARCHIVE}`}>Archive</option>}
 									<option value="delete">{includesPermanent ? "Delete messages" : "Move to Trash"}</option>
 									<optgroup label="Move to">
-										{folders.filter((item) => item.id !== folder && item.id !== Folders.ARCHIVE).map((item) => (
+										{folders.filter((item) => item.id !== Folders.DRAFT && item.id !== folder && item.id !== Folders.ARCHIVE).map((item) => (
 											<option key={item.id} value={`move:${item.id}`}>{item.name}</option>
 										))}
 									</optgroup>

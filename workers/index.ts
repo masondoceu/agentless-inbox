@@ -3,6 +3,8 @@
 // Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
+import { configSchema, manualSchema } from "../shared/postmaster";
+import { policy } from "./lib/automatic";
 import { type Context, Hono } from "hono";
 import { cors } from "hono/cors";
 import { z, ZodError } from "zod";
@@ -60,12 +62,6 @@ const DraftBody = z.object({
 });
 
 // -- Helpers --------------------------------------------------------
-
-function slugify(text: string) { // can return "" for non-alphanumeric input
-	return text.toString().toLowerCase()
-		.replace(/\s+/g, "-").replace(/[^\w-]+/g, "")
-		.replace(/--+/g, "-").replace(/^-+/, "").replace(/-+$/, "");
-}
 
 function intQuery(c: AppContext, key: string): number | undefined {
 	const value = c.req.query(key);
@@ -333,23 +329,51 @@ app.post("/api/v1/mailboxes/:mailboxId/emails/:id/forward", handleForwardEmail);
 
 app.get("/api/v1/mailboxes/:mailboxId/folders", async (c: AppContext) => c.json(await c.var.mailboxStub.getFolders()));
 
-app.post("/api/v1/mailboxes/:mailboxId/folders", async (c: AppContext) => {
-	const { name } = (await c.req.json()) as { name: string };
-	const slug = slugify(name);
-	if (!slug) return c.json({ error: "Folder name must contain alphanumeric characters" }, 400);
-	const f = await c.var.mailboxStub.createFolder(slug, name);
-	return f ? c.json(f, 201) : c.json({ error: "Folder with this name already exists" }, 409);
+const foldersPath = "/api/v1/mailboxes/:mailboxId/folders";
+app.use(foldersPath + "/*", bodyLimit({maxSize:2048}));
+const folderName = z.object({ name: z.string().trim().normalize().min(1).max(80).regex(/^[^\x00-\x1f/]+$/) });
+app.post(foldersPath, async c => {
+	if (c.var.mailboxRole !== "owner") return c.json({error:"Access denied."},403);
+	const folder = await c.var.mailboxStub.saveFolder(folderName.parse(await c.req.json()).name);
+	return folder ? c.json(folder,201) : c.json({error:"Folder name in use."},409);
+});
+app.put(foldersPath + "/:id", async c => {
+	if (c.var.mailboxRole !== "owner") return c.json({error:"Access denied."},403);
+	const folder = await c.var.mailboxStub.saveFolder(folderName.parse(await c.req.json()).name,c.req.param("id")!);
+	return folder ? c.json(folder) : c.json({error:"Folder unavailable or name in use."},409);
+});
+app.delete(foldersPath + "/:id", async c => {
+	if (c.var.mailboxRole !== "owner") return c.json({error:"Access denied."},403);
+	return await c.var.mailboxStub.deleteFolder(c.req.param("id")!) ? c.body(null,204)
+		: c.json({error:"Only empty custom folders without rules can be deleted."},409);
 });
 
-app.put("/api/v1/mailboxes/:mailboxId/folders/:id", async (c: AppContext) => {
-	const { name } = (await c.req.json()) as { name: string };
-	const f = await c.var.mailboxStub.updateFolder(c.req.param("id")!, name);
-	return f ? c.json(f) : c.json({ error: "Folder not found" }, 404);
+const rulesPath = "/api/v1/mailboxes/:mailboxId/postmaster";
+app.use(rulesPath + "/*", bodyLimit({maxSize:128*1024}),async(c,next)=>{
+	if (c.var.mailboxRole !== "owner") return c.json({error:"Access denied."},403);
+	await next();
 });
-
-app.delete("/api/v1/mailboxes/:mailboxId/folders/:id", async (c: AppContext) => {
-	const ok = await c.var.mailboxStub.deleteFolder(c.req.param("id")!);
-	return ok ? c.body(null, 204) : c.json({ error: "Folder not found or cannot be deleted" }, 400);
+app.get(rulesPath, async c=>c.json({config:await c.var.mailboxStub.postmaster(),policy:policy(c.env)}));
+app.put(rulesPath, async c=>{
+	const config = configSchema.parse(await c.req.json());
+	const identities = await identityRegistry(c.env).identities(c.var.session.id,c.var.mailboxId);
+	const allowed = policy(c.env);
+	const effects = config.rules.filter(r=>r.enabled).flatMap(r=>r.actions).filter(a=>"identity" in a);
+	if (config.vacation?.enabled) effects.push({...config.vacation,type:"reply"});
+	for (const effect of effects) {
+		if (!identities?.some(i=>i.id===effect.identity && i.active)
+			|| (effect.type==="forward" ? !allowed.forward.includes(effect.to) : !allowed.replies))
+			return c.json({error:"Check active identities and automation policy."},400);
+	}
+	if (await identityRegistry(c.env).role(c.var.session.id,c.var.mailboxId)!=="owner") return c.json({error:"Access denied."},403);
+	const saved = await c.var.mailboxStub.savePostmaster(config,c.var.session.id);
+	return saved ? c.json(saved) : c.json({error:"Settings or folders changed. Reopen before editing."},409);
+});
+app.get(rulesPath + "/runs",async c=>c.json(await c.var.mailboxStub.runs(z.coerce.number().int().positive().parse(c.req.query("before") || Number.MAX_SAFE_INTEGER))));
+app.post(rulesPath + "/run",async c=>{
+	const input = manualSchema.parse(await c.req.json());
+	const batch = await c.var.mailboxStub.runRules(input);
+	return batch ? c.json(batch) : c.json({error:"Rules changed."},409);
 });
 
 // -- Search ---------------------------------------------------------

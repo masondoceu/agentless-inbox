@@ -142,13 +142,13 @@ function InboxRows({ query, onCompose }: { query: string; onCompose: (mailboxId:
 				const [mailboxId, id] = JSON.parse(key);
 				return { mailboxId, id };
 			});
-			const action = bulkAction.startsWith("move:") ? "archive" : bulkAction;
+			const action = bulkAction.startsWith("move:") ? bulkAction.slice(5) : bulkAction;
 			const { results } = await api.unifiedBulk(view, action, items);
 			const failed = results.filter((result) => result.error);
 			const done = new Set(results.filter((result) => !result.error).map((result) => result.mailboxId));
 			setSelected(new Set(items.filter((item) => !done.has(item.mailboxId)).map(({ mailboxId, id }) => JSON.stringify([mailboxId, id]))));
 			if (failed.length) toast.add({ title: "Some mailboxes could not be updated", description: failed.map((item) => item.mailboxId).join(", "), variant: "error" });
-			if (opened && done.has(opened.mailboxId) && selected.has(rowKey(opened)) && ["archive", "delete"].includes(action)) setOpened(undefined);
+			if (opened && done.has(opened.mailboxId) && selected.has(rowKey(opened)) && ["archive", "spam", "inbox", "delete"].includes(action)) setOpened(undefined);
 			await Promise.all([
 				qc.invalidateQueries({ queryKey: ["inboxes"] }),
 				qc.invalidateQueries({ queryKey: queryKeys.activity }),
@@ -161,7 +161,7 @@ function InboxRows({ query, onCompose }: { query: string; onCompose: (mailboxId:
 	}
 
 	const selection = {
-		emails: rowSelection, folders: [], folder: view === "inbox" ? "inbox" : undefined,
+		owner:false, emails: rowSelection, folders: [{id:"spam",name:"Spam",unreadCount:0},{id:"inbox",name:"Inbox",unreadCount:0}], folder: view === "inbox" ? "inbox" : undefined,
 		includesPermanent, selected, setSelected, working, bulkAction, setBulkAction, applySelection,
 		allSelected: rowSelection.length > 0 && rowSelection.every(({ id }) => selected.has(id)),
 		selectRow: (id: string) => setSelected((old) => {

@@ -22,7 +22,7 @@ export async function startImageFixture(t) {
 	return { url: `http://127.0.0.1:${server.address().port}/pixel.png`, get count() { return count; } };
 }
 
-export async function startWorker({ legacyDirectory, explicitOwners = false, bootstrapSubject = "fixture-admin", sourceUrl = "https://sources.example.test/inbox.tar.gz" } = {}) {
+export async function startWorker({ automation = false, legacyDirectory, explicitOwners = false, bootstrapSubject = "fixture-admin", sourceUrl = "https://sources.example.test/inbox.tar.gz" } = {}) {
 	const directory = path.join(build, "server");
 	const { main, vars, compatibility_date, compatibility_flags } = JSON.parse(readFileSync(path.join(directory, "wrangler.json"), "utf8"));
 	const files = readdirSync(directory, { recursive: true }).filter((file) => /\.m?js$/.test(file));
@@ -55,6 +55,7 @@ export class IdentityDO extends BaseIdentity {
 	}
 }
 export class MailboxDO extends BaseMailbox {
+	damageRules() { this.ctx.storage.sql.exec("INSERT OR REPLACE INTO postmaster VALUES(1, 'invalid')"); }
 	constructor(ctx, env) {
 		const bucket = new Proxy(env.BUCKET, { get(target, key) {
 			if (key === "delete") return async (names) => {
@@ -76,17 +77,6 @@ export class MailboxDO extends BaseMailbox {
 export default {
 	async fetch(request, env, ctx) {
 		const url = new URL(request.url);
-		if (url.pathname === "/__receive") {
-			const bytes = await request.arrayBuffer();
-			let rejected;
-			await worker.email({
-				to: request.headers.get("x-fixture-recipient") || "",
-				raw: new Blob([bytes]).stream(),
-				rawSize: bytes.byteLength,
-				setReject(message) { rejected = message; },
-			}, env);
-			return rejected ? new Response(rejected, { status: 422 }) : new Response(null, { status: 204 });
-		}
 		if (request.headers.has("x-fixture-delay-read")) {
 			const bucket = env.BUCKET;
 			env = { ...env, BUCKET: new Proxy(bucket, { get(target, key) {
@@ -128,6 +118,20 @@ export default {
 				return { messageId: "fixture-" + tag + "@example.net" };
 			} } };
 		}
+		if (url.pathname === "/__receive") {
+			const bytes = await request.arrayBuffer();
+			const deferred = [];
+			let rejected;
+			await worker.email({
+				from: request.headers.get("x-fixture-from") || "",
+				to: request.headers.get("x-fixture-recipient") || "",
+				raw: new Blob([bytes]).stream(),
+				rawSize: bytes.byteLength,
+				setReject(message) { rejected = message; },
+			}, env, {waitUntil(task) { deferred.push(task); }});
+			await Promise.all(deferred);
+			return rejected ? new Response(rejected, { status: 422 }) : new Response(null, { status: 204 });
+		}
 		if (request.headers.get("x-fixture-r2") === "fail") {
 			const bucket = env.BUCKET;
 			let writes = 0;
@@ -153,7 +157,7 @@ export default {
 			...files.map((file) => ({ type: "ESModule", path: path.join(directory, file), contents: readFileSync(path.join(directory, file), "utf8") })),
 		],
 		compatibilityDate: compatibility_date, compatibilityFlags: compatibility_flags,
-		bindings: { ...vars, SOURCE_URL: sourceUrl, POLICY_AUD: audience, TEAM_DOMAIN: issuer, BOOTSTRAP_ADMIN_SUB: bootstrapSubject,
+		bindings: { ...vars, ...(automation ? {AUTO_REPLIES:"true",FORWARD_RECIPIENTS:"copy@example.net"}:{}), SOURCE_URL: sourceUrl, POLICY_AUD: audience, TEAM_DOMAIN: issuer, BOOTSTRAP_ADMIN_SUB: bootstrapSubject,
 			EMAIL_ALIASES: { "alias@example.com": "one@example.com" } },
 		durableObjects: { MAILBOX: { className: "MailboxDO", useSQLite: true }, IDENTITY: { className: "IdentityDO", useSQLite: true } },
 		r2Buckets: ["BUCKET"], email: { send_email: [{ name: "EMAIL" }] },

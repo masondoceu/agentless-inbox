@@ -1,6 +1,13 @@
 # Changelog
 
-## v105-indev.2 · Identity Edition
+## v106-indev.1 - Postmaster Edition - 2026-12-12
+
+- Protect system folders and refuse deletion of nonempty or referenced folders. Add Spam to navigation and unified bulk actions.
+- Add ordered mailbox rules, sender lists, manual previews, local batches and paginated history.
+- Add opt-in forwarding and automatic replies with identity checks, loop suppression and persistent submission reservations.
+- Apply mailbox migration `14_postmaster`. No Wrangler or administrative schema changes. See [operation and recovery](docs/postmaster.md).
+
+## v105-indev.2 - Identity Edition
 
 - Recheck the access revision before returning sensitive reads, scope unified cursors to a session and check write grants at bulk dispatch.
 - Guard shared draft edits, direct discard and sending with the draft revision. Check the actor and identity on repeated send receipts.
@@ -9,9 +16,9 @@
 - Align the development Workers types with Wrangler’s existing 5.20261208.1 dependency to satisfy the Vite plugin’s peer requirement.
 - Adopt AGPL-3.0-only for the combined project. Preserve Cloudflare's Apache terms and include distribution notices and an operator-configured source link.
 
-No new storage or Wrangler migrations. [Review](docs/audits/v105-indev.2.md) · [Source distribution](docs/licensing.md)
+No new storage or Wrangler migrations. [Review](docs/audits/v105-indev.2.md) - [Source distribution](docs/licensing.md)
 
-## v105-indev.1 · Identity Edition
+## v105-indev.1 - Identity Edition
 
 - Bind application users to verified Cloudflare Access principals. Add explicit administrator bootstrap, user approval, and per-mailbox Owner, Member and Reader grants.
 - Limit correspondence, aggregate search, notifications and counters to authorized mailboxes. Scope browser draft recovery and notification preferences by user.
@@ -21,7 +28,7 @@ No new storage or Wrangler migrations. [Review](docs/audits/v105-indev.2.md) · 
 
 Wrangler migration `v2` adds the administrative Durable Object and retains `v1`. Mailbox SQLite migration `13_mail_identity` adds envelope and identity metadata while retaining stored mail and send attempts. [Administration and upgrade guide](docs/administration.md)
 
-## v104-indev.1 · Quality of DEATH Edition
+## v104-indev.1 - Quality of DEATH Edition
 
 - Isolate reading, composer and navigation failures and add independent recovery for application startup.
 - Keep HTML messages visible during viewport changes and reject stale iframe measurements.
@@ -31,7 +38,7 @@ Wrangler migration `v2` adds the administrative Durable Object and retains `v1`.
 
 Mailbox SQLite migration `12_mailbox_removal` tracks pending directory removal. The Worker Durable Object migration remains `v1`. [Audit report](docs/audits/v104.md)
 
-## v103-indev.1 · Quality of Life Edition
+## v103-indev.1 - Quality of Life Edition
 
 - Keep the selected message expanded when a conversation loads, including saved replies in Drafts.
 - Refresh mailbox lists, unread counts and open conversations from shared polling. Add opt-in desktop notices and sounds for new arrivals, and optional unread counts in the title and favicon.
@@ -39,7 +46,7 @@ Mailbox SQLite migration `12_mailbox_removal` tracks pending directory removal. 
 
 Mailbox SQLite migration `11_mail_activity` tracks changes and recent SMTP arrivals per mailbox. The Worker Durable Object migration remains `v1`. Presentation and notification preferences are stored in the browser.
 
-## v102-indev.1 · Correspondence Edition
+## v102-indev.1 - Correspondence Edition
 
 - Add Contacts per mailbox with search, sorting, selection, CSV and vCard exchange, and actions from a message or contact.
 - Suggest mailbox contacts and confirmed recent recipients in To, Cc and Bcc. Accept named addresses and deduplicate across fields.

@@ -3,6 +3,7 @@
 // Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
+import type { Config, Manual, Preview, Run } from "shared/postmaster";
 import type { Email, Folder, Mailbox } from "~/types";
 import type { Contact, ContactFormat, ContactInput, RecipientSuggestion } from "shared/contacts";
 import type { MailActivity, MailArrival } from "shared/mail-activity";
@@ -259,6 +260,11 @@ const api = {
 		send(`${mailboxPath(mailboxId)}/emails/${encodeURIComponent(emailId)}/reply`, email),
 	forwardEmail: (mailboxId: string, emailId: string, email: unknown) =>
 		send(`${mailboxPath(mailboxId)}/emails/${encodeURIComponent(emailId)}/forward`, email),
+
+	postmaster: (box:string) => get<{config:Config;policy:{forward:string[];replies:boolean}}>(mailboxPath(box)+"/postmaster"),
+	saveRules: (box:string, config:Config) => put<Config>(mailboxPath(box)+"/postmaster",config),
+	runRules: (box:string, input:Manual) => post<Preview>(mailboxPath(box)+"/postmaster/run",input),
+	ruleRuns: (box:string, before?:number) => get<Run[]>(mailboxPath(box)+"/postmaster/runs"+(before?"?before="+before:"")),
 
 	// Folders
 	listFolders: (mailboxId: string) =>

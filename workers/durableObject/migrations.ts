@@ -258,4 +258,23 @@ export const mailboxMigrations: Migration[] = [
 			ALTER TABLE send_attempts ADD COLUMN reservation TEXT;
 		`),
 	},
+	{
+		name: "14_postmaster",
+		sql: txn(`
+			ALTER TABLE emails ADD COLUMN smtp_sender TEXT;
+			ALTER TABLE emails ADD COLUMN raw_size INTEGER;
+			CREATE TABLE postmaster (id INTEGER PRIMARY KEY CHECK(id=1), config TEXT NOT NULL);
+			CREATE TABLE rule_runs (
+				id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, source TEXT NOT NULL,
+				rule TEXT NOT NULL, revision INTEGER NOT NULL, message TEXT NOT NULL,
+				action TEXT NOT NULL, result TEXT NOT NULL, diagnostic TEXT NOT NULL
+			);
+			CREATE TABLE rule_effects (
+				key TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL, at INTEGER NOT NULL,
+				recipient TEXT, result TEXT NOT NULL
+			);
+			CREATE INDEX rule_effect_time ON rule_effects(at);
+			CREATE INDEX rule_reply_time ON rule_effects(recipient, at);
+		`),
+	},
 ];

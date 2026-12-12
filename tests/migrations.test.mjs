@@ -7,7 +7,7 @@ import { transform } from "esbuild";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { mailboxUrl, startWorker } from "./worker-fixture.mjs";
 
-for (const [version, revisions] of [["v100", 8], ["v101-indev.1", 9], ["v102-indev.1", 10], ["v103-indev.1", 11], ["v104-indev.1", 12]]) {
+for (const [version, revisions] of [["v100", 8], ["v101-indev.1", 9], ["v102-indev.1", 10], ["v103-indev.1", 11], ["v104-indev.1", 12], ["v105-indev.2", 13]]) {
 test("upgrades a persisted " + version + " mailbox, preserving legacy messages and attachments", async (t) => {
 	const directory = await mkdtemp(path.join(os.tmpdir(), "agentless-migration-"));
 	t.after(async () => {
@@ -103,6 +103,11 @@ export default { fetch() { return new Response(null, { status: 204 }); } };
 			});
 			assert.equal(created.status, 201);
 		}
+		if (revisions === 13) {
+			const saved = await fixture.request(mailboxUrl(mailbox)+"/postmaster",{method:"PUT",
+				json:{revision:0, safe:[], blocked:["example.net"], rules:[], vacation:null}});
+			assert.equal(saved.status,200);
+		}
 		const activity = await (await fixture.request("/api/v1/mail-activity")).json();
 		assert.deepEqual(activity, [{
 			mailboxId: mailbox, received: revisions >= 11 ? 1 : 0,
@@ -111,7 +116,7 @@ export default { fetch() { return new Response(null, { status: 204 }); } };
 	} finally {
 		await fixture.close();
 	}
-	if (revisions === 12) {
+	if (revisions >= 12) {
 		const reopened = await startWorker({ legacyDirectory: directory, bootstrapSubject: "new-visitor" });
 		try {
 			const visitor = { "cf-access-jwt-assertion": reopened.token(undefined, undefined, { sub: "new-visitor" }) };
@@ -119,6 +124,11 @@ export default { fetch() { return new Response(null, { status: 204 }); } };
 			assert.equal(blocked.admin, false);
 			assert.equal(blocked.status, "pending");
 			assert.equal((await reopened.request(mailboxUrl(mailbox), { authHeaders: visitor })).status, 403);
+			if (revisions === 13) {
+				const restored = await (await reopened.request(mailboxUrl(mailbox)+"/postmaster")).json();
+				assert.deepEqual(restored.config.blocked,["example.net"]);
+				assert.equal(restored.config.revision,1);
+			}
 			const thread = await (await reopened.request(mailboxUrl(mailbox) + "/threads/legacy")).json();
 			assert.deepEqual(thread.map(item => item.id), ["legacy"]);
 			const box = await (await reopened.request(mailboxUrl(mailbox))).json();

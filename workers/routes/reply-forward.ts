@@ -17,7 +17,7 @@ import { configuredDomains, identityRegistry } from "../identity";
 import { canWriteMail } from "../../shared/identity";
 
 type AppContext = Context<MailboxContext>;
-const rejections = new Map([
+export const rejections = new Map([
 	["E_DAILY_LIMIT_EXCEEDED", "The provider's daily sending quota was reached."],
 	["E_RECIPIENT_PLAN_RESTRICTED", "The provider requires a verified destination address."],
 	["E_RECIPIENT_SUPPRESSED", "The provider suppressed a recipient."],
@@ -46,7 +46,7 @@ function addresses(field?: Recipient | Recipient[], names = false) {
 	return recipientArray(field).map((item) => !names || typeof item === "string" ? recipientEmail(item) : formatAddress(item)).join(", ");
 }
 
-function asBase64(content: ArrayBuffer) {
+export function asBase64(content: ArrayBuffer) {
 	const bytes = new Uint8Array(content);
 	let binary = "";
 	for (let index = 0; index < bytes.length; index += 8192) binary += String.fromCharCode(...bytes.subarray(index, index + 8192));

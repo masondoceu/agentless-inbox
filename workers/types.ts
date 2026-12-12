@@ -9,4 +9,6 @@ export interface Env extends Cloudflare.Env {
 	BOOTSTRAP_ADMIN_SUB?: string;
 	LOCAL_AUTH?: string;
 	SOURCE_URL?: string;
+	FORWARD_RECIPIENTS?: string;
+	AUTO_REPLIES?: string;
 }

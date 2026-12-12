@@ -3,6 +3,8 @@
 // Original material licensed under the Apache 2.0 license found in LICENSES/Apache-2.0.txt or at:
 //     https://opensource.org/licenses/Apache-2.0
 
+import { settings, save, processMail, runBatch, record, type Dispatch } from "./postmaster";
+import { fold, type Config, type Manual, type Run } from "../../shared/postmaster";
 import { DurableObject } from "cloudflare:workers";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { eq, and, or, asc, desc, sql } from "drizzle-orm";
@@ -133,6 +135,8 @@ interface EmailData {
 	ingest_key?: string | null;
 	compose_mode?: string | null;
 	envelope_to?: string | null;
+	smtp_sender?: string | null;
+	raw_size?: number;
 	identity_id?: string | null;
 	signature_body?: string | null;
 }
@@ -258,6 +262,7 @@ export class MailboxDO extends DurableObject<Env> {
 			this.ctx.storage.sql.exec("DELETE FROM emails");
 			this.ctx.storage.sql.exec("DELETE FROM contacts");
 			this.ctx.storage.sql.exec("DELETE FROM send_attempts");
+			this.ctx.storage.sql.exec("DELETE FROM postmaster; DELETE FROM rule_runs; DELETE FROM rule_effects;");
 			this.ctx.storage.sql.exec("DELETE FROM folders WHERE is_deletable = 1");
 			this.ctx.storage.sql.exec("UPDATE mailbox_lifecycle SET removing = NULL");
 		});
@@ -334,7 +339,7 @@ export class MailboxDO extends DurableObject<Env> {
 		const { ids, folder, threaded, action, folderId } = selection;
 		await this.#armCleanup();
 		return this.ctx.storage.transactionSync(() => {
-			if (action === "move" && (!folderId || !this.db.select({ id: schema.folders.id }).from(schema.folders).where(eq(schema.folders.id, folderId)).get())) return null;
+			if (action === "move" && (!folderId || folderId === "draft" || !this.db.select({ id: schema.folders.id }).from(schema.folders).where(eq(schema.folders.id, folderId)).get())) return null;
 			const placeholders = ids.map((_, i) => `?${i + 2}`).join(", ");
 			const rows = [...this.ctx.storage.sql.exec<{ id: string; folder_id: string }>(
 				`WITH visible AS (
@@ -983,51 +988,48 @@ export class MailboxDO extends DurableObject<Env> {
 		return result;
 	}
 
-	async createFolder(id: string, name: string, is_deletable: number = 1) {
-		try {
-			const result = this.db
-				.insert(schema.folders)
-				.values({ id, name, is_deletable })
-				.returning({ id: schema.folders.id, name: schema.folders.name })
-				.get();
-			return { ...result, unreadCount: 0 };
-		} catch (e: unknown) {
-			if (e instanceof Error && e.message.includes("UNIQUE constraint failed")) {
-				return null;
-			}
-			throw e;
-		}
+	saveFolder(name: string, existing?: string) {
+		const sql = this.ctx.storage.sql;
+		const id = existing ?? crypto.randomUUID();
+		if (this.#closed() || ["starred","~starred"].includes(fold(name))) return null;
+		const folders = sql.exec<{id:string; name:string; is_deletable:number}>("SELECT * FROM folders").toArray();
+		if (existing && !folders.some(f=>f.id===id && f.is_deletable)) return null;
+		if (!existing && folders.length >= 256) return null;
+		if (folders.some(f=>f.id!==id && (fold(f.id)===fold(name) || fold(f.name)===fold(name)))) return null;
+		if (existing) sql.exec("UPDATE folders SET name=? WHERE id=?",name,id);
+		else sql.exec("INSERT INTO folders VALUES(?,?,1)",id,name);
+		return {id,name};
 	}
 
-	async updateFolder(id: string, name: string) {
-		const result = this.db
-			.update(schema.folders)
-			.set({ name })
-			.where(eq(schema.folders.id, id))
-			.returning({ id: schema.folders.id, name: schema.folders.name })
-			.get();
-		return result;
+	deleteFolder(id: string) {
+		const sql = this.ctx.storage.sql;
+		if (this.#closed() || settings(sql).rules.some(r=>r.actions.some(a=>a.type==="move" && a.folder===id))) return false;
+		return !!sql.exec("DELETE FROM folders WHERE id=? AND is_deletable=1 AND NOT EXISTS(SELECT 1 FROM emails WHERE folder_id=?)",id,id).rowsWritten;
 	}
 
-	async deleteFolder(id: string) {
-		const folder = this.db
-			.select({ is_deletable: schema.folders.is_deletable })
-			.from(schema.folders)
-			.where(eq(schema.folders.id, id))
-			.get();
+	postmaster() { return settings(this.ctx.storage.sql); }
 
-		if (!folder || folder.is_deletable === 0) {
-			return false;
-		}
+	savePostmaster(config: Config, actor: string) {
+		return this.ctx.storage.transactionSync(()=>this.#closed()?null:save(this.ctx.storage.sql,config,actor));
+	}
 
-		await this.#armCleanup();
-		return this.ctx.storage.transactionSync(() => {
-			const rows = this.db.select({ id: schema.emails.id }).from(schema.emails).where(eq(schema.emails.folder_id, id)).all();
-			if (rows.some((email) => this.#sendingDraft(email.id))) return false;
-			for (const email of rows) this.#deleteEmail(email.id);
-			this.db.delete(schema.folders).where(eq(schema.folders.id, id)).run();
-			return true;
-		});
+	runRules(input: Manual) {
+		return this.ctx.storage.transactionSync(()=>this.#closed()?null:runBatch(this.ctx.storage.sql,input));
+	}
+
+	runs(before: number) {
+		return this.ctx.storage.sql.exec<Run>("SELECT * FROM rule_runs WHERE id<? ORDER BY id DESC LIMIT 50",before).toArray();
+	}
+
+	canDispatch(token: string, revision: number, message: string) {
+		return !this.#closed() && settings(this.ctx.storage.sql).revision===revision &&
+			this.ctx.storage.sql.exec("SELECT 1 FROM rule_effects WHERE token=? AND result='uncertain' AND EXISTS(SELECT 1 FROM emails WHERE id=? AND folder_id NOT IN ('trash','spam'))",token,message).toArray().length===1;
+	}
+
+	finishEffect(token: string, result: string) {
+		const sql = this.ctx.storage.sql;
+		sql.exec("UPDATE rule_effects SET result=? WHERE token=?",result,token);
+		sql.exec("UPDATE rule_runs SET result=? WHERE diagnostic=?",result,token);
 	}
 
 	async moveEmail(id: string, folderId: string) {
@@ -1037,7 +1039,7 @@ export class MailboxDO extends DurableObject<Env> {
 			.where(eq(schema.folders.id, folderId))
 			.get();
 
-		if (!folder || this.#sendingDraft(id)) return false;
+		if (!folder || folderId === "draft" || this.#sendingDraft(id)) return false;
 
 		this.db
 			.update(schema.emails)
@@ -1216,17 +1218,26 @@ export class MailboxDO extends DurableObject<Env> {
 
 	// ── Email creation (Drizzle) ───────────────────────────────────
 
-	async createEmail(
-		folder: string,
-		email: EmailData,
-		attachments: AttachmentData[],
-	) {
-		return this.ctx.storage.transactionSync(() => {
+	async createEmail(folder: string, email: EmailData, attachments: AttachmentData[]) {
+		const sql = this.ctx.storage.sql;
+		const insert = (evaluate: boolean): Dispatch[] | null => this.ctx.storage.transactionSync(() => {
 			if (this.#closed()) throw new Error("Mailbox is being removed");
-			if (email.ingest_key && this.db.select({ id: schema.emails.id }).from(schema.emails).where(eq(schema.emails.ingest_key, email.ingest_key)).get()) return false;
+			if (email.ingest_key && sql.exec("SELECT 1 FROM emails WHERE ingest_key=?",email.ingest_key).toArray().length) return null;
 			this.#insertEmail(folder, email, attachments);
-			return true;
+			if (!evaluate || !email.ingest_key) return [];
+			const config = settings(sql);
+			if (!config.rules.length && !config.vacation?.enabled && !config.blocked.length) return [];
+			return processMail(sql,config,email,attachments).dispatch;
 		});
+		try { return insert(true); }
+		catch {
+			const stored = insert(false);
+			if (stored) {
+				try { record(sql,"smtp",{id:"configuration",revision:0},email.id,"evaluate","failed"); }
+				catch { console.error("Could not log rule failure"); }
+			}
+			return stored;
+		}
 	}
 
 	#insertEmail(folder: string, email: EmailData, attachments: AttachmentData[]) {
@@ -1270,6 +1281,8 @@ export class MailboxDO extends DurableObject<Env> {
 				message_id: email.message_id ?? null,
 				raw_headers: email.raw_headers ?? null,
 				envelope_to: email.envelope_to ?? null,
+				smtp_sender: email.smtp_sender ?? null,
+				raw_size: email.raw_size ?? null,
 				identity_id: email.identity_id ?? null,
 				signature_body: email.signature_body ?? null,
 				has_original: email.has_original ?? 0,

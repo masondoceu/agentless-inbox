@@ -111,7 +111,7 @@ app.use("*", async (c, next) => {
 	}
 	await next();
 	if (apiRequest && c.req.path !== "/api/v1/session" && c.res.ok &&
-		(c.req.method === "GET" || c.req.method === "HEAD" || c.req.path.endsWith("/contacts/export"))) {
+		(c.req.method === "GET" || c.req.method === "HEAD" || c.req.path.endsWith("/contacts/export") || c.req.path.endsWith("/postmaster/run"))) {
 		const revision = await identityRegistry(c.env).currentRevision(session.id);
 		if (revision !== session.revision) {
 			c.res = c.json({ error: "Session changed.", code: "session_changed" }, 409);
@@ -142,9 +142,10 @@ export default {
 	async email(
 		event: ForwardableEmailMessage,
 		env: Env,
+		ctx?: ExecutionContext,
 	) {
 		try {
-			await receiveEmail(event, env);
+			await receiveEmail(event, env, ctx);
 		} catch (error) {
 			const id = logFailure("receive-email", error);
 			throw new Error(`Email routing failed (${id})`);

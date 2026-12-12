@@ -9,7 +9,8 @@
 - Send and receive emails through your own Cloudflare account
 - Rich text composition, manual drafts, replies, forwarding, and conversation threading
 - Draft autosave and recovery, per-identity signatures, and composer attachments
-- Folder organization, search, starred messages, and bulk conversation actions
+- Custom folders, search, starred messages, Spam and bulk conversation actions
+- [Mailbox rules, sender lists, optional forwarding and automatic replies](docs/postmaster.md)
 - All Inboxes and cross-mailbox search, with actions routed to each source mailbox
 - Per-mailbox contacts, CSV and vCard exchange, and recipient suggestions
 - Automatic updates, desktop notices and sounds, plus optional unread counts in the tab

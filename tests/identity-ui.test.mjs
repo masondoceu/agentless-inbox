@@ -212,3 +212,51 @@ test("a delayed thread refresh cannot change the shared draft approved for sendi
 	assert.equal(saved.recipient, "second@example.net");
 	assert.equal(saved.body, "<p>Updated</p>");
 });
+
+test("owner creates a folder and a rule, previews and applies it on desktop and mobile",options,async t=>{
+	const {app,context}=await fixture(t);
+	await deliver(app,one,"Flight receipt","flight@example.net");
+	const page=await context.newPage();
+	page.setDefaultTimeout(20000);
+	const button=name=>page.getByRole("button",{name,exact:true});
+	const label=name=>page.getByLabel(name,{exact:true});
+	await page.goto(app.origin+"/settings?section=mailboxes&mailbox="+one);
+	await label("Folder name").fill("Tickets");
+	await button("Create").click();
+	await label("Manage folder").locator("option",{hasText:"Tickets"}).waitFor({state:"attached"});
+	await button("Add rule").click();
+	await label("Rule name").fill("Flights");
+	await label("Condition").selectOption("subject");
+	await label("Operator").selectOption("contains");
+	await label("Condition value").fill("flight");
+	await label("Action").selectOption("move");
+	await label("Destination").selectOption({label:"Tickets"});
+	await button("Add condition").click();
+	await button("Remove condition").first().click();
+	await label("Condition").selectOption("subject");
+	await label("Operator").selectOption("contains");
+	await label("Condition value").fill("flight");
+	await button("Add action").click();
+	await button("Remove action").last().click();
+	for (const width of [1280,390]) {
+		await page.setViewportSize({width,height:844});
+		await page.emulateMedia({colorScheme:width===390?"dark":"light"});
+		await label("Rule name").scrollIntoViewIfNeeded();
+		assert.ok(await label("Rule name").isVisible());
+		assert.ok(await page.evaluate(()=>document.body.scrollWidth<=innerWidth && [...document.querySelectorAll("fieldset")].every(f=>f.scrollWidth<=f.clientWidth+1)));
+		if(process.env.AGENTLESS_UI_SCREENSHOTS) await page.screenshot({path:process.env.AGENTLESS_UI_SCREENSHOTS+"/rules-"+width+".png"});
+	}
+	await button("Save rules").click();
+	await button("Preview").click();
+	await page.getByText("Flight receipt · Tickets").waitFor();
+	page.once("dialog",dialog=>dialog.accept());
+	const done=page.waitForResponse(res=>res.url().endsWith("/postmaster/run"));
+	await button("Apply batch").click();
+	assert.ok((await done).ok());
+	const folders=await (await app.request(api+"/folders")).json();
+	const folder=folders.find(f=>f.name==="Tickets");
+	assert.equal(folder.unreadCount,1);
+	await page.goto(app.origin+"/mailbox/"+one+"/emails/"+folder.id);
+	await page.getByText("Flight receipt",{exact:true}).first().click();
+	await page.frameLocator("iframe").first().getByText("Example body").waitFor();
+});

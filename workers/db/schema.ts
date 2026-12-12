@@ -37,6 +37,8 @@ export const emails = sqliteTable("emails", {
 	draft_write_id: text("draft_write_id"),
 	compose_mode: text("compose_mode"),
 	envelope_to: text("envelope_to"),
+	smtp_sender: text("smtp_sender"),
+	raw_size: integer("raw_size"),
 	identity_id: text("identity_id"),
 	signature_body: text("signature_body"),
 });

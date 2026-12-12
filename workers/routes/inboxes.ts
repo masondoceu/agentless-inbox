@@ -93,7 +93,7 @@ inboxes.post(base + "/bulk", bodyLimit({ maxSize: 128 * 1024 }), async (c) => {
 	const input = z.object({
 		view: z.enum(["inbox", "search"]),
 		items: z.array(z.object({ mailboxId: z.string().max(254), id: z.string().min(1).max(128) })).min(1).max(100),
-		action: z.enum(["read", "unread", "star", "unstar", "archive", "delete"]),
+		action: z.enum(["read", "unread", "star", "unstar", "archive", "spam", "inbox", "delete"]),
 	}).parse(await c.req.json());
 	const available = new Set((await availableMailboxes(c.env, c.var.session.id)).filter(({ role }) => canWriteMail(role)).map((box) => box.id));
 	const groups = new Map<string, Set<string>>();
@@ -113,7 +113,7 @@ inboxes.post(base + "/bulk", bodyLimit({ maxSize: 128 * 1024 }), async (c) => {
 				const result = await mailboxStub(c.env, mailboxId).applyBulk({
 					ids: [...ids], folder: input.view === "inbox" ? "inbox" : undefined,
 					threaded: input.view === "inbox",
-					action: input.action === "archive" ? "move" : input.action, folderId: "archive",
+					action: input.action === "archive" || input.action === "spam" || input.action === "inbox" ? "move" : input.action, folderId: input.action,
 				});
 				if (typeof result !== "number") return { mailboxId, error: result === "busy" ? "A selected draft is being sent." : "Action unavailable." };
 				return { mailboxId, affected: result };

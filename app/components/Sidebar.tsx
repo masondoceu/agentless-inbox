@@ -32,6 +32,7 @@ const FOLDER_ICONS: Record<string, React.ReactNode> = {
 	[Folders.SENT]: <PaperPlaneTiltIcon size={18} weight="regular" />,
 	[Folders.DRAFT]: <FileIcon size={18} weight="regular" />,
 	[Folders.ARCHIVE]: <ArchiveIcon size={18} weight="regular" />,
+	[Folders.SPAM]: <FolderIcon size={18} />,
 	[Folders.TRASH]: <TrashIcon size={18} weight="regular" />,
 	[Folders.STARRED]: <StarIcon size={18} weight="regular" />,
 };
@@ -42,6 +43,7 @@ const SYSTEM_FOLDER_LINKS = [
 	{ id: Folders.DRAFT, label: "Drafts" },
 	{ id: Folders.STARRED, label: "Starred" },
 	{ id: Folders.ARCHIVE, label: "Archive" },
+	{ id: Folders.SPAM, label: "Spam" },
 	{ id: Folders.TRASH, label: "Trash" },
 ];
 
@@ -203,7 +205,7 @@ export default function Sidebar({ onCompose, settingsMailbox }: { onCompose?: ()
 							<span className="text-xs uppercase tracking-wider font-semibold text-kumo-subtle">
 								Folders
 							</span>
-							{writable && <Tooltip content="New folder" asChild>
+							{currentMailbox?.role === "owner" && !settingsMailbox && <Tooltip content="New folder" asChild>
 								<Button
 									variant="ghost"
 									shape="square"
@@ -228,7 +230,7 @@ export default function Sidebar({ onCompose, settingsMailbox }: { onCompose?: ()
 				)}
 
 				{/* Add folder button when no custom folders */}
-				{writable && customFolders.length === 0 && (
+				{currentMailbox?.role === "owner" && !settingsMailbox && customFolders.length === 0 && (
 					<div className="pt-5">
 						<div className="flex items-center justify-between px-3 mb-1.5">
 							<span className="text-xs uppercase tracking-wider font-semibold text-kumo-subtle">

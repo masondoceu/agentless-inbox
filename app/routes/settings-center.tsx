@@ -11,6 +11,7 @@ import { escapeHtml, htmlToPlainText } from "~/lib/utils";
 import { useIdentities, useMailboxes } from "~/queries/mailboxes";
 import api, { ApiError } from "~/services/api";
 import { MailboxLayout } from "./mailbox";
+import Postmaster from "./postmaster";
 import { PreferencesSettings } from "./preferences";
 import { AboutSettings, AccountSettings } from "./settings";
 
@@ -310,6 +311,7 @@ export default function SettingsCenter() {
 							<AccountSettings mailboxId={current.id} />
 							{current.role === "owner" && <><Identities mailbox={current.id} /><Permissions mailbox={current.id} administrative={false} /></>}
 							<Aliases mailbox={current.id} administrative={false} />
+							{current.role === "owner" && <Postmaster mailbox={current.id} />}
 						</div>}</> : mailboxes.data ? <p className="text-sm text-kumo-subtle">No assigned mailboxes</p>
 							: <Loading error={mailboxes.error} retry={() => void mailboxes.refetch()} />}</>}
 					{section === "administration" && session?.admin && <><h1 className="text-lg font-semibold">Administration</h1>

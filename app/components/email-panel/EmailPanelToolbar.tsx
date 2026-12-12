@@ -40,6 +40,7 @@ interface EmailPanelToolbarProps {
 	onToggleRead: () => void;
 	onMove: (folderId: string) => void;
 	onViewSource: () => void;
+	onSender?: (list: "safe" | "blocked") => void;
 	onAddContact?: () => void;
 	onDelete: () => void;
 }
@@ -61,6 +62,7 @@ export default function EmailPanelToolbar({
 	onToggleRead,
 	onMove,
 	onViewSource,
+	onSender,
 	onAddContact,
 	onDelete,
 }: EmailPanelToolbarProps) {
@@ -164,7 +166,7 @@ export default function EmailPanelToolbar({
 				/>
 			</Tooltip>
 
-			<MoveToFolderMenu folders={moveToFolders} onMove={onMove} />
+			<MoveToFolderMenu onSender={onSender} folders={moveToFolders} onMove={onMove} />
 			</>}
 
 			<div className="ml-auto flex items-center gap-0.5">
@@ -204,7 +206,7 @@ export default function EmailPanelToolbar({
 	);
 }
 
-function MoveToFolderMenu({ folders, onMove }: { folders: Folder[]; onMove: (id: string) => void }) {
+function MoveToFolderMenu({ folders, onMove, onSender }: { onSender?: EmailPanelToolbarProps["onSender"]; folders: Folder[]; onMove: (id: string) => void }) {
 	return (
 		<DropdownMenu>
 			<DropdownMenu.Trigger render={<Button variant="ghost" shape="square" size="sm"
@@ -213,6 +215,10 @@ function MoveToFolderMenu({ folders, onMove }: { folders: Folder[]; onMove: (id:
 				{folders.map((folder) => (
 					<DropdownMenu.Item key={folder.id} onClick={() => onMove(folder.id)}>{folder.name}</DropdownMenu.Item>
 				))}
+			{onSender && <>
+					<DropdownMenu.Item onClick={()=>onSender("blocked")}>Block sender</DropdownMenu.Item>
+					<DropdownMenu.Item onClick={()=>onSender("safe")}>Allow sender</DropdownMenu.Item>
+				</>}
 			</DropdownMenu.Content>
 		</DropdownMenu>
 	);

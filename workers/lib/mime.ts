@@ -1,3 +1,5 @@
+import { dispatch } from "./automatic";
+import { plain } from "../durableObject/postmaster";
 import PostalMime from "postal-mime";
 import { MAX_BODY_BYTES, MAX_MIME_BYTES } from "../../shared/mail-limits";
 import { Folders } from "../../shared/folders";
@@ -51,7 +53,7 @@ function addresses(items: { address?: string }[] | undefined) {
 	return items?.flatMap((item) => item.address ? [item.address.toLowerCase()] : []).join(", ").slice(0, 16_384) || "";
 }
 
-export async function ingestMime(bytes: Uint8Array<ArrayBuffer>, mailboxId: string, env: Env, envelope: string | null) {
+export async function ingestMime(bytes: Uint8Array<ArrayBuffer>, mailboxId: string, env: Env, envelope: string | null, smtpSender = "", ctx?: ExecutionContext) {
 	const headers = originalHeaders(bytes);
 	if (!/^[\w-]+:/m.test(headers || "")) throw new InvalidMime();
 	const parsed = await new PostalMime({ maxNestingDepth: 20, maxHeadersSize: 128 * 1024 }).parse(bytes.buffer).catch(() => {
@@ -92,14 +94,25 @@ export async function ingestMime(bytes: Uint8Array<ArrayBuffer>, mailboxId: stri
 			}, content));
 		}
 		const inserted = await stub.createEmail(Folders.INBOX, {
-			id, subject, sender, recipient: addresses(parsed.to) || envelope || mailboxId,
+			id, subject, sender, smtp_sender: smtpSender, raw_size: bytes.byteLength, recipient: addresses(parsed.to) || envelope || mailboxId,
 			cc: addresses(parsed.cc) || null, bcc: addresses(parsed.bcc) || null,
 			date: new Date().toISOString(), body: externalBody ? body.slice(0, 300) : body,
 			in_reply_to: inReplyTo, email_references: ids.length ? JSON.stringify(ids) : null,
 			thread_id: threadId, message_id: messageIds(parsed.messageId)[0] || null,
 			raw_headers: headers, external_body: Number(externalBody), has_original: 1, ingest_key: ingestKey, envelope_to: envelope,
 		}, attachments);
-		if (inserted) return id;
+		if (inserted) {
+			const deliver = async () => {
+				for (const job of inserted) {
+					try {
+						await dispatch(env,mailboxId,id,job,subject,sender,parsed.text || (body.length > 256000 ? body : plain(body,256000)),attachments);
+					} catch { console.error("Automation result unavailable",job.token); }
+				}
+			};
+			if (inserted.length && ctx) ctx.waitUntil(deliver());
+			else await deliver();
+			return id;
+		}
 		await cleanStagedObjects(stub, keys);
 		return null;
 	} catch (error) {
@@ -108,9 +121,9 @@ export async function ingestMime(bytes: Uint8Array<ArrayBuffer>, mailboxId: stri
 	}
 }
 
-type InboundEvent = Pick<ForwardableEmailMessage, "to" | "raw" | "rawSize" | "setReject">;
+type InboundEvent = Pick<ForwardableEmailMessage, "from" | "to" | "raw" | "rawSize" | "setReject">;
 
-export async function receiveEmail(event: InboundEvent, env: Env) {
+export async function receiveEmail(event: InboundEvent, env: Env, ctx?: ExecutionContext) {
 	const envelope = event.to.trim().toLowerCase();
 	const addresses = (env.EMAIL_ADDRESSES as string[]).map((address) => address.toLowerCase());
 	const target = validMailboxId(envelope) ? await identityRegistry(env).routeInbound(envelope) : null;
@@ -123,7 +136,7 @@ export async function receiveEmail(event: InboundEvent, env: Env) {
 		event.setReject("Invalid or oversized email");
 		return;
 	}
-	try { await ingestMime(bytes, target, env, envelope); }
+	try { await ingestMime(bytes, target, env, envelope, (event.from || "").trim().toLowerCase(), ctx); }
 	catch (error) {
 		if (error instanceof InvalidMime) event.setReject("Invalid or oversized email.");
 		else throw error;

@@ -359,6 +359,11 @@ export class IdentityDO extends DurableObject<Env> {
 		return list.map((identity) => ({ ...identity, default: identity.id === preferred?.id }));
 	}
 
+	async automaticSender(mailbox: string, id: string) {
+		const sender = (await this.#sendingIdentities(mailbox)).find(s => s.id === id && s.active);
+		return sender && localAddress(sender.email, configuredDomains(this.env)) ? sender : null;
+	}
+
 	async identities(actor: string, mailbox: string) {
 		if (!this.#role(actor, mailbox)) return null;
 		const result = await this.#sendingIdentities(mailbox);
