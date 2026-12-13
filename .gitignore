@@ -19,3 +19,4 @@ skills-lock.json
 .DS_Store
 worker-configuration.d.ts
 *.zip
+wrangler-deploy.jsonc
